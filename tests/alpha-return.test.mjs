@@ -304,3 +304,102 @@ test("scanned teacher model makes paper transparent and falls back when the scan
     else globalThis.document = priorDocument;
   }
 });
+
+
+test("redo fixes the return to B4 with a paired blank back for an all-correct student", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const registered = {
+    ...template,
+    regions: template.regions.map(question => ({...question, redoProblemId: question.id})),
+    redoProblems: template.regions.map(question => ({
+      id: question.id, page: question.page, label: question.label, x: .1, y: .2, w: .3, h: .2,
+    })),
+  };
+  const active = {...session, template: registered, cohorts: [{...cohort, rows: [zero, full]}]};
+  const plan = makeReturnPlan(active, {layout: "redo", paper: "A4", orientation: "landscape", practice: true});
+  assert.deepEqual(plan.map(({kind, row, pages, widthMm, heightMm}) => [kind, row.studentId, pages, widthMm, heightMm]), [
+    ["test", "a2", [0, 1], 364, 257], ["redo", "a2", [], 364, 257],
+    ["test", "b1", [0, 1], 364, 257], ["blank", "b1", [], 364, 257],
+  ]);
+  assert.deepEqual(makeReturnPlan(active, {paper: "A4", orientation: "portrait"})
+    .map(({kind, pages, widthMm, heightMm}) => [kind, pages, widthMm, heightMm]), [
+    ["test", [0], 210, 297], ["test", [1], 210, 297],
+    ["test", [0], 210, 297], ["test", [1], 210, 297],
+  ]);
+});
+
+test("redo groups linked answer regions and ranks errors by the selected class or grade rate", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(257, 364)];
+  const redoProblems = [
+    {id: "first", label: "1", page: 0, x: .2, y: .1, w: .1, h: .1},
+    {id: "second", label: "2", page: 0, x: .2, y: .2, w: .1, h: .1},
+    {id: "third", label: "3", page: 0, x: .2, y: .3, w: .1, h: .1},
+  ];
+  const regions = ["first", "first", "second", "third"].map((redoProblemId, index) =>
+    ({id: "a"+index, kind: "answer", page: 0, redoProblemId}));
+  const row = (id, marks, options) => makeRow(id, Object.fromEntries(marks.map((mark, index) => ["a"+index, mark])), {pages,...options});
+  const a = {classId: "a", grade: "3", rows: [
+    row("return", ["ng","ng","ng","ng"]),
+    row("classmate", ["ok","ng","ok","ok"]),
+    row("absent", ["ok","ok","ng","ng"], {absent: true}),
+    row("unconfirmed", ["ok","ok","ng","ng"], {confirmed: false}),
+  ]};
+  const b = {classId: "b", grade: "3", rows: [
+    row("peer-1", ["ok","ok","ng","ok"]),
+    row("peer-2", ["ok","ok","ng","ng"]),
+    row("peer-3", ["ok","ok","ng","ng"]),
+  ]};
+  const active = {template: {pages, regions: [regions[3], regions[1], regions[2], regions[0]], redoProblems}, cohorts: [a,b]};
+  const order = statsScope => makeReturnPlan(active, {layout: "redo", statsScope, classId: "a"})[1].redo.placements
+    .map(({problem}) => problem.id);
+  assert.deepEqual(order("class"), ["second","third","first"]);
+  assert.deepEqual(order("grade"), ["first","third","second"]);
+});
+
+test("redo keeps crop dimensions and stops at the first original-size problem that cannot fit", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(420,297)];
+  const sizes = [[130,65],[150,75],[150,80],[190,160],[35,10]];
+  const redoProblems = sizes.map(([width,height], index) =>
+    ({id: "p"+index, label: String(index+1), page: 0, x: .1, y: .1, w: width/420, h: height/297}));
+  const regions = redoProblems.map(({id}) => ({id,kind:"answer",page:0,redoProblemId:id}));
+  const pupil = makeRow("return", Object.fromEntries(regions.map(({id})=>[id,"ng"])), {pages});
+  const active = {template: {pages,regions,redoProblems}, cohorts:[{classId:"a",rows:[pupil]}]};
+  const back = makeReturnPlan(active,{layout:"redo"})[1];
+  assert.deepEqual(back.redo.placements.map(({problem,x,y,w,h})=>[problem.id,x,y,w,h]), [
+    ["p0",10,31,130,65], ["p1",145,31,150,75], ["p2",10,116,150,80],
+  ]);
+  assert.equal(back.redo.omitted,2);
+});
+
+test("redo renders the unmarked, rotated original at physical scale and warns when a crop is too wide", async () => {
+  const {makeReturnPlan, renderReturnPage} = await moduleUnderTest();
+  const original = {...paper(297,420), rotation: 90, id: "original"};
+  const redoProblems = [
+    {id: "p1", label: "1", page: 0, x: .1, y: .2, w: .5, h: .25},
+    {id: "p2", label: "2", page: 0, x: 0, y: 0, w: 1, h: .1},
+  ];
+  const regions = redoProblems.map(({id}) => ({id, kind: "answer", page: 0, redoProblemId: id}));
+  const pupil = makeRow("return", {p1: "ng", p2: "ng"}, {pages: [{...original, id: "pupil"}]});
+  const active = {template: {pages: [original], regions, redoProblems}, cohorts: [{classId: "a", rows: [pupil]}]};
+  const descriptor = makeReturnPlan(active, {layout: "redo"})[1];
+  const crops = [];
+  const drawn = [];
+  const drawing = {save() {}, restore() {}, fillRect() {}, fillText() {}, scale() {},
+    drawImage(crop, ...bounds) { drawn.push([crop, ...bounds]); }};
+  const priorDocument = globalThis.document;
+  globalThis.document = {createElement: () => ({getContext: () => drawing})};
+  try {
+    const crop = {width: 210, height: 74};
+    const {canvas, warnings} = await renderReturnPage({
+      media: {crop(source, problem) { crops.push([source, problem]); return crop; }},
+    }, active, descriptor);
+    assert.deepEqual([canvas.width, canvas.height], [2912, 2056]);
+    assert.deepEqual(crops, [[original, redoProblems[0]]]);
+    assert.deepEqual(drawn, [[crop, 10, 31, 210, 74.25]]);
+    assert.match(warnings[0], /裏面に収まりきらない問題が 1 問/);
+  } finally {
+    globalThis.document = priorDocument;
+  }
+});

@@ -475,3 +475,85 @@ test('a shorter replacement model PDF clears an invalid manual page without gues
   assert.equal(saved.regions[0].practiceModelRegion, null);
   assert.equal(flow.practiceModelSource(saved, saved.regions[0]), null);
 });
+
+test('setup creates numbered front and back slots and advances from a crop to a linked answer then the next page', async () => {
+  const template = { id: 'source', name: '架空テスト', subject: '', grade: '', criteria: [], regions: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  const click = (label) => control(context, 'button', label).fire('click');
+  const status = () => context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-redo-status'))?.textContent;
+  const setCount = async (label, value) => {
+    const field = fieldInput(context, label);
+    field.valueAsNumber = value;
+    await field.fire('input');
+  };
+  renderTemplate(context, 'source');
+  await click('設問数を設定');
+  await setCount('表の設問数', 1);
+  await setCount('裏の設問数', 1);
+  await click('設問数を反映');
+
+  assert.equal(status(), '表の問1の問題範囲を指定してください。');
+  await click('問題の位置を入力');
+  assert.equal(status(), '表の問1の解答欄を指定してください。');
+  await click('解答欄の位置を入力');
+  assert.equal(status(), '裏の問1の問題範囲を指定してください。');
+  await click('問題の位置を入力');
+  await click('解答欄の位置を入力');
+  assert.equal(status(), 'すべての設問に問題範囲と解答欄を登録しました。');
+
+  const chooser = context.root.find((node) => Boolean(node.attrs['data-alpha-redo-select']));
+  chooser.value = chooser.children.find((option) => option.textContent.startsWith('表の問1')).attrs.value;
+  await chooser.fire('change');
+  await click('解答欄を追加');
+  await click('解答欄の位置を入力');
+  await click('通常の範囲登録に戻る');
+  await click('位置を入力して追加');
+  await click('原本を保存');
+
+  const saved = context.state.templates[0];
+  assert.deepEqual(saved.redoProblems.map(({ label, page, x, y, w, h }) => [label, page, x, y, w, h]), [
+    ['表の問1', 0, .1, .1, .25, .08], ['裏の問1', 1, .1, .1, .25, .08],
+  ]);
+  assert.deepEqual(saved.regions.map(({ redoProblemId, page }) => [redoProblemId, page]), [
+    [saved.redoProblems[0].id, 0], [saved.redoProblems[1].id, 1], [saved.redoProblems[0].id, 0], [undefined, 0],
+  ]);
+  assert.equal(createSession('finished', saved, {}, []).template.redoProblems[0].id, saved.redoProblems[0].id);
+});
+
+test('changing page counts keeps existing IDs, crops and answer links and refuses to drop populated slots', () => {
+  let id = 0;
+  const uid = () => 'problem-' + ++id;
+  const template = { pages: paper('front', 'back'), regions: [] };
+  assert.equal(flow.setRedoProblemCounts(template, [2, 1], uid), true);
+  const [first, second, third] = template.redoProblems;
+  Object.assign(first, { x: .125, y: .25, w: .25, h: .125 });
+  template.regions.push({ id: 'answer', page: 0, kind: 'answer', redoProblemId: first.id });
+
+  assert.equal(flow.setRedoProblemCounts(template, [1, 2], uid), true);
+  assert.deepEqual(template.redoProblems.map(({ id, label, page }) => [id, label, page]), [
+    [first.id, '表の問1', 0], [third.id, '裏の問1', 1], ['problem-4', '裏の問2', 1],
+  ]);
+  assert.equal(template.redoProblems.some(({ id }) => id === second.id), false);
+  const before = structuredClone(template);
+  assert.equal(flow.setRedoProblemCounts(template, [0, 0], uid), false);
+  assert.deepEqual(template, before);
+});
+
+test('reordering and rotating original pages keeps numbered crops and their answer links aligned', () => {
+  const template = { pages: paper('front', 'back'),
+    redoProblems: [
+      { id: 'one', label: '表の問1', page: 0, x: .125, y: .25, w: .25, h: .125 },
+      { id: 'two', label: '裏の問1', page: 1 },
+    ],
+    regions: [{ id: 'answer', page: 0, kind: 'answer', label: '表の問1', redoProblemId: 'one', x: .5, y: .5, w: .2, h: .2 }],
+  };
+  assert.equal(rotateTemplatePage(template, 0, 90), true);
+  assert.deepEqual(template.redoProblems[0], { id: 'one', label: '表の問1', page: 0, x: .625, y: .125, w: .125, h: .25 });
+  assert.deepEqual(template.redoProblems[1], { id: 'two', label: '裏の問1', page: 1 });
+  assert.equal(moveTemplatePage(template, 0, 1), true);
+  assert.deepEqual(template.redoProblems.map(({ id, label, page }) => [id, label, page]), [
+    ['two', '表の問1', 0], ['one', '裏の問1', 1],
+  ]);
+  assert.deepEqual(template.regions.map(({ label, page, redoProblemId }) => [label, page, redoProblemId]), [['裏の問1', 1, 'one']]);
+});

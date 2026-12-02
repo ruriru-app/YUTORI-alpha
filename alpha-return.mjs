@@ -1,4 +1,4 @@
-import {practiceModelSource} from "./alpha-import.mjs";
+import {practiceModelSource, validPageRect} from "./alpha-import.mjs";
 import {questionRegions, studentResult} from "./alpha-grading.mjs";
 
 import {pageSize} from "./alpha-media.mjs";
@@ -52,11 +52,89 @@ export function practiceItems(template, row, {includePartial = false, selectedId
   });
 }
 
+function redoProblemsFor(template) {
+  const linked = new Map();
+  for (const question of questionRegions(template)) {
+    const id = question.redoProblemId;
+    if (!id) continue;
+    if (!linked.has(id)) linked.set(id, []);
+    linked.get(id).push(question);
+  }
+  return (template.redoProblems ?? []).flatMap(problem => {
+    if (!validPageRect(template.pages, problem)) return [];
+    const questions = linked.get(problem.id);
+    if (!questions) return [];
+    return [{problem, questions}];
+  }).sort((left, right) => left.problem.page - right.problem.page);
+}
+
+function assessmentRows(session, cohort, scope) {
+  const grade = String(cohort.grade || session.grade || "");
+  const cohorts = scope === "grade" && grade
+    ? (session.cohorts ?? []).filter(item => String(item.grade || session.grade || "") === grade)
+    : [cohort];
+  return cohorts.flatMap(item => item.rows ?? []);
+}
+
+function assessedMark(row, question) {
+  if (!row.confirmed || row.absent || !row.pages?.[Number(question.page ?? 0)]) return undefined;
+  return row.grades?.[question.id]?.mark;
+}
+
+function rankedRedoProblems(problems, session, cohort, scope) {
+  const rows = assessmentRows(session, cohort, scope);
+  return problems.map(item => {
+    let correct = 0;
+    let assessed = 0;
+    for (const row of rows) {
+      const marks = item.questions.map(question => assessedMark(row, question));
+      if (!marks.every(mark => resultMarks.has(mark))) continue;
+      assessed += 1;
+      if (marks.every(mark => mark === "ok")) correct += 1;
+    }
+    return {...item, rate: assessed ? correct / assessed : -1};
+  }).sort((left, right) => right.rate - left.rate);
+}
+
+const redoMargin = 10;
+const redoLabelHeight = 5;
+const redoGap = 5;
+
+function redoLayout(widthMm, heightMm, sourcePages, problems) {
+  const right = widthMm - redoMargin;
+  const bottom = heightMm - redoMargin;
+  const placements = [];
+  let x = redoMargin;
+  let y = redoMargin + 16 + redoLabelHeight;
+  let rowHeight = 0;
+  for (const {problem} of problems) {
+    const page = sourcePages[problem.page];
+    const size = pageSize(page);
+    const w = problem.w * size.mmWidth;
+    const h = problem.h * size.mmHeight;
+    if (w > right - redoMargin) break;
+    if (x + w > right) {
+      x = redoMargin;
+      y += rowHeight + redoLabelHeight + redoGap;
+      rowHeight = 0;
+    }
+    if (y + h > bottom) break;
+    placements.push({problem, x, y, w, h});
+    x += w + redoGap;
+    rowHeight = Math.max(rowHeight, h);
+  }
+  return {placements, omitted: problems.length - placements.length};
+}
+
 export function makeReturnPlan(session, options = {}) {
   const sourcePages = session.template?.pages ?? [];
   if (!sourcePages.length) return [];
-  const practice = Boolean(options.practice) && sourcePages.length <= 2;
-  const groupSize = practice || options.layout === "two-up" ? 2 : 1;
+  const redoProblems = options.layout === "redo" && sourcePages.length <= 2 ? redoProblemsFor(session.template) : [];
+  const redo = redoProblems.length > 0;
+  const practice = !redo && Boolean(options.practice) && sourcePages.length <= 2;
+  const groupSize = redo || practice || options.layout === "two-up" ? 2 : 1;
+  const pageOptions = redo ? {...options, paper: "B4"} : options;
+  const rankedByClass = new Map();
   const groups = [];
   for (let start = 0; start < sourcePages.length; start += groupSize) {
     groups.push(sourcePages.slice(start, start + groupSize).map((_page, index) => start + index));
@@ -67,9 +145,21 @@ export function makeReturnPlan(session, options = {}) {
     if (selected && !selected.has(student.key)) return [];
     const plan = groups.map((pages, index) => ({
       ...student, kind: "test", pages, side: index + 1,
-      ...resolvePaperSize(sourcePages[pages[0]], options),
+      ...resolvePaperSize(sourcePages[pages[0]], pageOptions),
     }));
-    if (practice) {
+    if (redo) {
+      const {cohort, row} = student;
+      if (!rankedByClass.has(cohort)) {
+        rankedByClass.set(cohort, rankedRedoProblems(redoProblems, session, cohort, options.statsScope));
+      }
+      const items = rankedByClass.get(cohort).filter(({questions}) =>
+        questions.some(question => assessedMark(row, question) === "ng"));
+      const {widthMm, heightMm} = plan[0];
+      plan.push({
+        ...student, kind: items.length ? "redo" : "blank", pages: [], side: 2, widthMm, heightMm,
+        redo: redoLayout(widthMm, heightMm, sourcePages, items),
+      });
+    } else if (practice) {
       const items = practiceItems(session.template, student.row, {
         includePartial: options.includePartial,
         excludedIds: options.excludedPracticeByStudent?.get(student.key),
@@ -98,18 +188,13 @@ export function scoreForRegion(template, row, region) {
 }
 
 export function returnStatistics(session, cohort, scope = "class", region = {}) {
-  const grade = String(cohort.grade || session.grade || "");
-  const cohorts = scope === "grade" && grade
-    ? (session.cohorts ?? []).filter(item => String(item.grade || session.grade || "") === grade)
-    : [cohort];
-  const rows = cohorts.flatMap(item => item.rows ?? []);
+  const rows = assessmentRows(session, cohort, scope);
   const questions = questionRegions(session.template);
   const correctRates = Object.fromEntries(questions.map(question => {
     let correct = 0;
     let assessed = 0;
     for (const row of rows) {
-      if (!row.confirmed || row.absent || !row.pages?.[Number(question.page ?? 0)]) continue;
-      const mark = row.grades?.[question.id]?.mark;
+      const mark = assessedMark(row, question);
       if (!resultMarks.has(mark)) continue;
       assessed += 1;
       if (mark === "ok") correct += 1;
@@ -644,6 +729,35 @@ function selectedRegion(template, kind, id) {
   return id ? regions.find(region => region.id === id) : regions[0];
 }
 
+async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
+  const {row, cohort, widthMm, heightMm, redo} = descriptor;
+  drawing.save();
+  drawing.scale(canvas.width / widthMm, canvas.height / heightMm);
+  drawing.fillStyle = "#222c33";
+  drawing.textBaseline = "top";
+  drawing.font = "700 5.2px " + printFont;
+  drawing.fillText("解き直し", redoMargin, redoMargin, widthMm - redoMargin * 2);
+  drawing.font = "3.35px " + printFont;
+  drawing.fillText(groupLabel(cohort, row), redoMargin, redoMargin + 8, widthMm - redoMargin * 2);
+
+  try {
+    for (const {problem, x, y, w, h} of redo.placements) {
+      const source = template.pages[problem.page];
+      const crop = await ctx.media.crop(source, problem, {maxEdge: Math.max(canvas.width, canvas.height)});
+      try {
+        drawing.fillText(problem.label || "問題", x, y - redoLabelHeight, w);
+        drawing.drawImage(crop, x, y, w, h);
+      } finally {
+        crop.width = 1;
+        crop.height = 1;
+      }
+    }
+  } finally {
+    drawing.restore();
+  }
+  if (redo.omitted) warnings.push("解き直しの裏面に収まりきらない問題が " + redo.omitted + " 問あります。");
+}
+
 export async function renderReturnPage(ctx, session, descriptor, options = {}) {
   const {widthMm, heightMm, row, cohort, pages} = descriptor;
   const density = Math.min(8, 3600 / Math.max(widthMm, heightMm));
@@ -656,6 +770,7 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
   const warnings = [];
 
   if (descriptor.kind === "practice") await drawPractice(drawing, descriptor, density, warnings, options, ctx, session.template);
+  if (descriptor.kind === "redo") await drawRedo(ctx, drawing, canvas, descriptor, session.template, warnings);
   if (descriptor.kind !== "test") return {canvas, warnings};
 
   const template = session.template;
@@ -716,6 +831,7 @@ async function jpegFrom(canvas) {
 
 function returnPageLabel(page) {
   if (page.kind === "practice") return "漢字練習・裏面";
+  if (page.kind === "redo") return "解き直し・裏面";
   if (page.kind === "blank") return "白紙";
   if (page.pages.length === 2) return page.pages.map(index => index + 1).join("・") + "ページ（2 in 1）";
   return "原本 " + (page.pages[0] + 1) + "ページ";
@@ -775,6 +891,7 @@ export function renderIndividual(ctx, sessionId) {
   const modelQuestions = questionRegions(template).filter(question => String(question.answer ?? "").trim());
   const modelRegions = (template.regions ?? []).filter(region => region.kind === "model");
   const statsRegions = (template.regions ?? []).filter(region => region.kind === "stats");
+  const canRedo = template.pages.length <= 2 && redoProblemsFor(template).length > 0;
   const classes = (session.cohorts ?? []).filter(cohort => eligible.some(student => student.cohort === cohort));
   const options = {
     layout: "duplex", paper: "original", orientation: "original", statsScope: "class",
@@ -815,8 +932,14 @@ export function renderIndividual(ctx, sessionId) {
       renderStudents();
       refresh();
     });
-  const layoutChoice = selectControl([["duplex", "両面・原本の順番"], ["two-up", "2 in 1・片面"]], value => {
+  const layoutChoices = [["duplex", "両面・原本の順番"], ["two-up", "2 in 1・片面"]];
+  if (canRedo) layoutChoices.push(["redo", "解き直し付き"]);
+  const layoutChoice = selectControl(layoutChoices, value => {
     options.layout = value;
+    refresh(null, value === "redo");
+  });
+  const paperChoice = selectControl([["original", "原本と同じ"], ...Object.keys(paperSizes).map(size => [size, size])], value => {
+    options.paper = value;
     refresh();
   });
   const duplexPair = checkChoice("奇数ページの末尾に白紙を入れて児童ごとに表裏をそろえる", false, value => {
@@ -847,9 +970,20 @@ export function renderIndividual(ctx, sessionId) {
       refresh(Number(statsRegions.find(region => region.id === value)?.page ?? 0));
     })
     : null;
-  const statsScope = selectControl([["class", "クラス"], ["grade", "同じ実施回の同学年"]], value => {
+  const statsScopeOptions = [["class", "クラス"], ["grade", "同じ実施回の同学年"]];
+  const statsScope = selectControl(statsScopeOptions, value => {
     options.statsScope = value;
     refresh(Number(statsRegions.find(region => region.id === options.statsRegionId)?.page ?? statsRegions[0]?.page ?? 0));
+  });
+  const redoScope = selectControl(statsScopeOptions, value => {
+    options.statsScope = value;
+    refresh(null, true);
+  });
+  const redoSettings = field("解き直しの正答率の範囲", redoScope);
+  const redoHint = el("p", {class: "muted"}, "B4両面で出力します。表面の答案が小さい場合は、用紙の向きを変えて見比べられます。");
+  const practiceChoice = checkChoice("漢字練習を裏面に付ける", false, value => {
+    options.practice = value;
+    refresh(null, value);
   });
   const optionsForm = el("aside", {class: "panel return-settings"},
     el("section", {class: "return-setting"},
@@ -859,15 +993,14 @@ export function renderIndividual(ctx, sessionId) {
       studentList),
     el("section", {class: "return-setting"},
       el("h2", {}, "用紙と面付け"),
-      field("用紙サイズ", selectControl([["original", "原本と同じ"], ...Object.keys(paperSizes).map(size => [size, size])], value => {
-        options.paper = value;
-        refresh();
-      })),
+      field("用紙サイズ", paperChoice),
       field("用紙の向き", selectControl([["original", "原本と同じ"], ["portrait", "縦"], ["landscape", "横"]], value => {
         options.orientation = value;
         refresh();
       })),
-      template.pages.length > 1 ? field("答案の配置", layoutChoice) : null,
+      template.pages.length > 1 || canRedo ? field("答案の配置", layoutChoice) : null,
+      canRedo ? redoSettings : null,
+      canRedo ? redoHint : null,
       template.pages.length > 2 ? duplexPair : null),
     el("section", {class: "return-setting"},
       el("h2", {}, "答案への印字"),
@@ -891,10 +1024,7 @@ export function renderIndividual(ctx, sessionId) {
       !modelChoice && !statsChoice ? el("p", {class: "muted"}, "この原本には、模範解答や統計を印字できる欄がありません。") : null),
     template.pages.length <= 2 ? el("section", {class: "return-setting"},
       el("h2", {}, "個別の漢字練習"),
-      checkChoice("漢字練習を裏面に付ける", false, value => {
-        options.practice = value;
-        refresh(null, value);
-      }),
+      practiceChoice,
       practiceControls) : null);
   const preview = el("section", {class: "panel return-preview"},
     el("div", {class: "return-preview-heading"}, el("h2", {}, "返却用PDFプレビュー"), sidebar ? null : downloadButton),
@@ -974,8 +1104,16 @@ export function renderIndividual(ctx, sessionId) {
       if (target !== -1) viewIndex = target;
     }
     viewIndex = Math.max(0, Math.min(viewIndex, plan.length - 1));
+    const redoMode = options.layout === "redo";
     layoutChoice.disabled = Boolean(options.practice);
-    duplexPair.hidden = options.layout === "two-up";
+    paperChoice.disabled = redoMode;
+    paperChoice.value = redoMode ? "B4" : options.paper;
+    redoSettings.hidden = !redoMode;
+    redoHint.hidden = !redoMode;
+    redoScope.value = options.statsScope;
+    statsScope.value = options.statsScope;
+    practiceChoice.querySelector("input").disabled = redoMode;
+    duplexPair.hidden = options.layout !== "duplex";
     practiceControls.hidden = !options.practice;
     if (modelDetails) modelDetails.hidden = !options.model;
     if (statsDetails) statsDetails.hidden = !options.correctRate && !options.averages;

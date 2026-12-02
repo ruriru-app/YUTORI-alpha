@@ -261,3 +261,25 @@ button.alpha-import-box {
   object-fit: contain;
   border: 1px solid var(--line);
 }
+
+.alpha-import-box.is-redo-problem {
+  border-color: var(--accent-dark);
+  border-style: dashed;
+  background: rgb(73 137 206 / .08);
+}
+
+.alpha-redo-registration-guide {
+  gap: .45rem;
+  padding: .7rem .85rem;
+  border-inline-start: 4px solid var(--accent);
+  border-radius: 9px;
+  background: var(--accent-light);
+}
+
+.alpha-redo-registration-guide [role=status] {
+  font-weight: 650;
+}
+
+.alpha-redo-registration-guide .toolbar:empty {
+  display: none;
+}
