@@ -260,27 +260,32 @@ export function statisticsLines(template, region, statistics, options) {
   return lines;
 }
 
-export function practiceLayout(widthMm, heightMm, items) {
+export function practiceLayout(widthMm, heightMm, items, {practiceCellMm, practiceRepetitions} = {}) {
   const margin = Math.min(13, Math.min(widthMm, heightMm) * 0.065);
   const rowGap = 3.2;
-  const cell = Math.min(12.5, Math.max(7, Math.min(widthMm, heightMm) * 0.06));
+  const cell = practiceCellMm ?? Math.min(12.5, Math.max(7, Math.min(widthMm, heightMm) * 0.06));
   const labelWidth = Math.max(12, cell * 1.7);
   const maxColumns = Math.max(1, Math.floor((widthMm - 2 * margin - labelWidth) / cell));
-  const maxWordLength = Math.max(1, Math.floor(maxColumns / 2));
+  const maxWordLength = practiceRepetitions == null ? Math.max(1, Math.floor(maxColumns / 2)) : maxColumns;
   const rows = [];
   let y = margin + 21;
 
   for (const item of items) {
     const chars = Array.from(item.text.replace(/\s/gu, ""));
     for (let index = 0; index < chars.length; index += maxWordLength) {
-      if (y + cell > heightMm - margin) return {margin, rows, overflow: true};
       const part = chars.slice(index, index + maxWordLength);
-      const copies = Math.min(4, Math.floor(maxColumns / part.length));
-      rows.push({
-        x: margin + labelWidth, y, cell, chars: part, copies,
-        label: index ? "" : item.label,
-      });
-      y += cell + rowGap;
+      const copiesPerRow = Math.floor(maxColumns / part.length);
+      const totalCopies = practiceRepetitions == null ? Math.min(4, copiesPerRow) : practiceRepetitions + 1;
+      for (let drawn = 0; drawn < totalCopies;) {
+        if (y + cell > heightMm - margin) return {margin, rows, overflow: true};
+        const copies = Math.min(copiesPerRow, totalCopies - drawn);
+        rows.push({
+          x: margin + labelWidth, y, cell, chars: part, copies, showModel: drawn === 0,
+          label: index || drawn ? "" : item.label,
+        });
+        drawn += copies;
+        y += cell + rowGap;
+      }
     }
   }
   return {margin, rows, overflow: false};
@@ -442,9 +447,9 @@ function drawRegionLines(drawing, rect, paragraphs, density, color) {
   return fits;
 }
 
-function drawPractice(drawing, descriptor, density, warnings) {
+function drawPractice(drawing, descriptor, density, warnings, options) {
   const {widthMm, heightMm, row, cohort, practice} = descriptor;
-  const layout = practiceLayout(widthMm, heightMm, practice);
+  const layout = practiceLayout(widthMm, heightMm, practice, options);
   const {margin} = layout;
   drawing.save();
   drawing.scale(density, density);
@@ -457,7 +462,7 @@ function drawPractice(drawing, descriptor, density, warnings) {
     margin, margin + 8, widthMm - margin * 2);
   drawing.fillText("手本をなぞり、空いているマスに書きましょう。", margin, margin + 14, widthMm - margin * 2);
   for (const item of layout.rows) {
-    const {x, y, cell, chars, copies, label} = item;
+    const {x, y, cell, chars, copies, showModel, label} = item;
     drawing.textAlign = "left";
     drawing.textBaseline = "middle";
     drawing.fillStyle = "#303b43";
@@ -478,7 +483,7 @@ function drawPractice(drawing, descriptor, density, warnings) {
       drawing.lineTo(left + cell, y + cell / 2);
       drawing.stroke();
       drawing.setLineDash([]);
-      if (column < chars.length) {
+      if (showModel && column < chars.length) {
         drawing.fillStyle = "#a9afb5";
         drawing.font = cell * 0.72 + "px " + practiceFont;
         drawing.textAlign = "center";
@@ -487,7 +492,7 @@ function drawPractice(drawing, descriptor, density, warnings) {
     }
   }
   drawing.restore();
-  if (layout.overflow) warnings.push("漢字練習が裏面に収まりません。掲載する語句を減らしてください。");
+  if (layout.overflow) warnings.push("漢字練習が裏面に収まりません。マスを小さくするか、練習回数や掲載する語句を減らしてください。");
 }
 
 function selectedRegion(template, kind, id) {
@@ -506,7 +511,7 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
   drawing.fillRect(0, 0, canvas.width, canvas.height);
   const warnings = [];
 
-  if (descriptor.kind === "practice") drawPractice(drawing, descriptor, density, warnings);
+  if (descriptor.kind === "practice") drawPractice(drawing, descriptor, density, warnings, options);
   if (descriptor.kind !== "test") return {canvas, warnings};
 
   const template = session.template;
@@ -677,6 +682,10 @@ export function renderIndividual(ctx, sessionId) {
     options.includePartial = value;
     refresh(null, true);
   });
+  const practiceControls = el("div", {class: "return-setting-details", hidden: true}, partialChoice,
+    field("マスの大きさ（mm）", practiceNumber("practiceCellMm", 5, 24, 0.5)),
+    field("語句ごとの練習回数", practiceNumber("practiceRepetitions", 1, 20, 1)),
+    el("p", {class: "muted"}, "練習回数に手本は含まれません。"));
   const modelChoice = modelRegions.length && modelQuestions.length
     ? regionChoice(modelRegions, value => {
       options.modelRegionId = value;
@@ -737,7 +746,7 @@ export function renderIndividual(ctx, sessionId) {
         options.practice = value;
         refresh(null, value);
       }),
-      partialChoice) : null);
+      practiceControls) : null);
   const preview = el("section", {class: "panel return-preview"},
     el("div", {class: "return-preview-heading"}, el("h2", {}, "返却用PDFプレビュー"), sidebar ? null : downloadButton),
     el("div", {class: "return-page-nav toolbar"}, back, pageSelect, next),
@@ -760,6 +769,18 @@ export function renderIndividual(ctx, sessionId) {
   function selectControl(choices, change) {
     return el("select", {onchange: event => change(event.target.value)},
       choices.map(([value, label]) => el("option", {value}, label)));
+  }
+
+  function practiceNumber(key, min, max, step) {
+    return el("input", {type: "number", min, max, step, placeholder: "自動", onchange: ({target}) => {
+      if (!target.validity.valid) {
+        ctx.message(min + "〜" + max + "の範囲で入力してください。" + (step === 1 ? "整数で指定できます。" : "0.5 mm刻みで指定できます。"), true);
+        target.value = options[key] ?? "";
+        return;
+      }
+      options[key] = target.value === "" ? undefined : target.valueAsNumber;
+      refresh(null, true);
+    }});
   }
 
   function regionChoice(regions, change) {
@@ -806,7 +827,7 @@ export function renderIndividual(ctx, sessionId) {
     viewIndex = Math.max(0, Math.min(viewIndex, plan.length - 1));
     layoutChoice.disabled = Boolean(options.practice);
     duplexPair.hidden = options.layout === "two-up";
-    partialChoice.hidden = !options.practice;
+    practiceControls.hidden = !options.practice;
     if (modelDetails) modelDetails.hidden = !options.model;
     if (statsDetails) statsDetails.hidden = !options.correctRate && !options.averages;
     pageSelect.replaceChildren(...plan.map((page, index) =>

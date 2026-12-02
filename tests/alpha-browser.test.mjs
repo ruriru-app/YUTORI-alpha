@@ -206,6 +206,8 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await until(()=>evaluate("capture.filter(blob=>blob.type==='application/pdf').length===1"),'two-up PDF');
     assert.match(await evaluate("capture.filter(blob=>blob.type==='application/pdf')[0].text()"), /\/Count 2\b/);
     await check('漢字練習を裏面に付ける');
+    const practiceSettings=await evaluate("(()=>{const values={}; for(const [label,value] of [['マスの大きさ（mm）','10'],['語句ごとの練習回数','3']]) {const field=[...document.querySelectorAll('.return-settings label')].find(element=>element.querySelector('span')?.textContent.trim()===label)?.querySelector('input[type=number]'); if(!field||field.closest('[hidden]')) continue; field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));values[label]=field.value;}return values;})()");
+    assert.deepEqual(practiceSettings,{'マスの大きさ（mm）':'10','語句ごとの練習回数':'3'});
     await click('返却用PDFを保存');
     await until(()=>evaluate("capture.filter(blob=>blob.type==='application/pdf').length===2"),'kanji practice PDF');
     const practicePdf=await evaluate("capture.filter(blob=>blob.type==='application/pdf')[1].text()");

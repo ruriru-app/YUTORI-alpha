@@ -211,3 +211,28 @@ test("averages use the registered statistics page scope", async () => {
   const statistics = returnStatistics({...session, template: bothPages}, scopedCohort, "class", {scope: 1});
   assert.deepEqual(statistics.averages, {"知識・技能": 1.25, "思考・判断": 0});
 });
+test("a 10 mm grid has one kanji model and exactly three blank repetitions", async () => {
+  const {practiceLayout} = await moduleUnderTest();
+  const layout = practiceLayout(210, 297, [{id: "q1", label: "1", text: "森林"}], {
+    practiceCellMm: 10,
+    practiceRepetitions: 3,
+  });
+  assert.equal(layout.overflow, false);
+  assert.deepEqual(layout.rows.map(({cell, chars, copies, showModel}) => [cell, chars.join(""), copies, showModel]), [
+    [10, "森林", 4, true],
+  ]);
+  assert.equal(layout.rows.reduce((total, row) => total + (row.copies - Number(row.showModel)) * row.chars.length, 0), 6);
+});
+
+test("custom kanji repetitions wrap in groups and do not repeat the model", async () => {
+  const {practiceLayout} = await moduleUnderTest();
+  const layout = practiceLayout(148, 210, [{id: "q1", label: "1", text: "森林"}], {
+    practiceCellMm: 16,
+    practiceRepetitions: 7,
+  });
+  assert.equal(layout.overflow, false);
+  assert.deepEqual(layout.rows.map(({cell, chars, copies, showModel, label}) => [cell, chars.join(""), copies, showModel, label]), [
+    [16, "森林", 3, true, "1"], [16, "森林", 3, false, ""], [16, "森林", 2, false, ""],
+  ]);
+  assert.equal(layout.rows.reduce((total, row) => total + row.copies - Number(row.showModel), 0), 7);
+});
