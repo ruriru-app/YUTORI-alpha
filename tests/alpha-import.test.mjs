@@ -142,6 +142,10 @@ class ViewNode {
     this.isConnected = true;
   }
 
+  get lastElementChild() {
+    return this.children.filter((child) => child instanceof ViewNode).at(-1);
+  }
+
   get textContent() {
     return this.children.map((child) => child instanceof ViewNode ? child.textContent : String(child)).join('');
   }
@@ -375,3 +379,99 @@ test('warns about an identical image in the roster and unassigned scans without 
   assert.equal(cohort.rows[0].confirmed, true);
 });
 
+
+test('resolves a scanned model using the answer bounds or a valid explicit cutout', () => {
+  const template = { practiceModelPages: [{ id: 'model-a' }, { id: 'model-b' }] };
+  const question = { kind: 'answer', page: 0, x: .2, y: .25, w: .15, h: .2 };
+  assert.deepEqual(flow.practiceModelSource(template, question), {
+    page: template.practiceModelPages[0], rect: { page: 0, x: .2, y: .25, w: .15, h: .2 },
+  });
+  question.practiceModelRegion = { page: 1, x: .5, y: .5, w: .2, h: .25 };
+  assert.deepEqual(flow.practiceModelSource(template, question), {
+    page: template.practiceModelPages[1], rect: question.practiceModelRegion,
+  });
+  question.practiceModelRegion = { page: 4, x: .5, y: .5, w: .2, h: .25 };
+  assert.equal(flow.practiceModelSource(template, question), null);
+  assert.equal(flow.practiceModelSource({ practiceModelPages: [] }, question), null);
+});
+
+test('preserves a resolved teacher model when the original page is rotated and reordered', () => {
+  const region = { id: 'q', kind: 'answer', page: 0, x: .2, y: .25, w: .15, h: .2 };
+  const template = {
+    pages: paper('a', 'b'), practiceModelPages: paper('model-a', 'model-b'), regions: [region],
+  };
+  assert.equal(rotateTemplatePage(template, 0, 90), true);
+  assert.equal(moveTemplatePage(template, 0, 1), true);
+  assert.equal(region.page, 1);
+  assert.deepEqual(flow.practiceModelSource(template, region), {
+    page: template.practiceModelPages[0], rect: { page: 0, x: .2, y: .25, w: .15, h: .2 },
+  });
+});
+
+test('registers, previews and saves a teacher model with an adjusted cutout', async () => {
+  const region = { id: 'q', kind: 'answer', label: '問1', page: 0, x: .2, y: .25, w: .15, h: .2 };
+  const template = { id: 'test', name: '書き取り', subject: '国語', grade: '3年', pages: [originalPage], regions: [region], criteria: [] };
+  const first = { ...originalPage, id: 'teacher-first' };
+  const second = { ...originalPage, id: 'teacher-second' };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  const crops = [];
+  context.media.crop = async (page, rect) => {
+    crops.push({ id: page.id, rect: { ...rect } });
+    return new ViewNode('canvas', {}, []);
+  };
+  renderTemplate(context, template.id);
+  const modelFile = context.root.find((node) => node.tag === 'input' && 'data-alpha-practice-model-pdf' in node.attrs);
+  assert.ok(modelFile);
+  modelFile.files = [{ name: '模範解答.pdf', pages: [first, second] }];
+  await modelFile.fire('change');
+  assert.match(context.root.textContent, /模範解答PDF 2ページ登録済み/);
+  await control(context, 'button', '問1 · 採点する解答欄').fire('click');
+  assert.ok(context.root.find((node) => 'data-alpha-practice-model-preview' in node.attrs));
+  assert.deepEqual(crops.at(-1), { id: 'teacher-first', rect: { page: 0, x: .2, y: .25, w: .15, h: .2 } });
+  const modelPageField = context.root.find((node) =>
+    node.tag === 'label' && node.textContent.startsWith('模範解答のページ')).find((node) => node.tag === 'select');
+  modelPageField.value = '1';
+  await modelPageField.fire('change');
+  const left = fieldInput(context, 'お手本の左（%）');
+  left.valueAsNumber = 38;
+  await left.fire('change');
+  await control(context, 'button', '原本を保存').fire('click');
+  const saved = context.state.templates[0];
+  assert.deepEqual(saved.practiceModelPages, [first, second]);
+  assert.deepEqual(saved.regions[0].practiceModelRegion, { page: 1, x: .38, y: .25, w: .15, h: .2 });
+  const session = createSession('session', saved, {}, []);
+  saved.practiceModelPages[1].id = 'changed';
+  assert.equal(flow.practiceModelSource(session.template, session.template.regions[0]).page.id, 'teacher-second');
+});
+
+test('an unanswered model page stays unavailable if original pages are reordered', () => {
+  const region = { id: 'q', kind: 'answer', page: 1, x: .18, y: .25, w: .15, h: .2 };
+  const template = { pages: paper('a', 'b'), practiceModelPages: paper('model-a'), regions: [region] };
+  assert.equal(flow.practiceModelSource(template, region), null);
+  assert.equal(moveTemplatePage(template, 1, 0), true);
+  assert.equal(region.page, 0);
+  assert.equal(flow.practiceModelSource(template, region), null);
+});
+
+test('a shorter replacement model PDF clears an invalid manual page without guessing its answer', async () => {
+  const region = {
+    id: 'q', kind: 'answer', label: '問1', page: 0, x: .2, y: .25, w: .15, h: .2,
+    practiceModelRegion: { page: 1, x: .5, y: .5, w: .15, h: .2 },
+  };
+  const template = {
+    id: 'test', name: '書き取り', subject: '国語', grade: '3年', pages: [originalPage],
+    practiceModelPages: [{ ...originalPage, id: 'old-one' }, { ...originalPage, id: 'old-two' }],
+    regions: [region], criteria: [],
+  };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  const replacement = { ...originalPage, id: 'new-one' };
+  renderTemplate(context, template.id);
+  const modelFile = context.root.find((node) => node.tag === 'input' && 'data-alpha-practice-model-pdf' in node.attrs);
+  modelFile.files = [{ name: '訂正した模範解答.pdf', pages: [replacement] }];
+  await modelFile.fire('change');
+  await control(context, 'button', '原本を保存').fire('click');
+  const [saved] = context.state.templates;
+  assert.deepEqual(saved.practiceModelPages, [replacement]);
+  assert.equal(saved.regions[0].practiceModelRegion, null);
+  assert.equal(flow.practiceModelSource(saved, saved.regions[0]), null);
+});

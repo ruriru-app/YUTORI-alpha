@@ -246,3 +246,18 @@ button.alpha-import-box {
   flex: 1 1 calc(50% - .4rem);
   min-width: 0;
 }
+
+
+.alpha-import-model-preview {
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.alpha-import-model-crop canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 8rem;
+  object-fit: contain;
+  border: 1px solid var(--line);
+}

@@ -236,3 +236,71 @@ test("custom kanji repetitions wrap in groups and do not repeat the model", asyn
   ]);
   assert.equal(layout.rows.reduce((total, row) => total + row.copies - Number(row.showModel), 0), 7);
 });
+
+test("vertical practice puts two characters top to bottom and four blank columns to their left", async () => {
+  const {practiceLayout} = await moduleUnderTest();
+  const layout = practiceLayout(210, 297, [{id: "q1", label: "1", text: "森林"}], {
+    practiceDirection: "vertical", practiceCellMm: 10, practiceRepetitions: 4,
+  });
+  assert.equal(layout.direction, "vertical");
+  assert.equal(layout.overflow, false);
+  assert.deepEqual(layout.rows.map(({x, y, cell, copies, chars, showModel}) =>
+    [x, y, cell, copies, chars.join(""), showModel]), [[187, 39, 10, 5, "森林", true]]);
+  const {makeReturnPlan} = await moduleUnderTest();
+  const plan = makeReturnPlan({...session, cohorts: [{...cohort, rows: [mixed, full]}]}, {
+    practice: true, practiceDirection: "vertical", paper: "A4", orientation: "portrait",
+  });
+  assert.deepEqual(plan.map(({kind, side, widthMm, heightMm}) => [kind, side, widthMm, heightMm]), [
+    ["test", 1, 210, 297], ["practice", 2, 210, 297], ["test", 1, 210, 297], ["blank", 2, 210, 297],
+  ]);
+});
+
+test("vertical repetitions wrap below the current band and keep one model column", async () => {
+  const {practiceLayout} = await moduleUnderTest();
+  const layout = practiceLayout(148, 210, [{id: "q1", label: "1", text: "森林"}], {
+    practiceDirection: "vertical", practiceCellMm: 20, practiceRepetitions: 8,
+  });
+  assert.equal(layout.overflow, false);
+  assert.deepEqual(layout.rows.map(({copies, showModel}) => [copies, showModel]), [[6, true], [3, false]]);
+  assert.ok(layout.rows[1].y >= layout.rows[0].y + 40);
+});
+
+test("scanned teacher model makes paper transparent and falls back when the scan is missing or unreadable", async () => {
+  const {loadPracticeModel} = await moduleUnderTest();
+  assert.equal(typeof loadPracticeModel, "function");
+  const modelPage = {...paper(210, 297), id: "teacher-model"};
+  const originalRegion = {...template.regions[0], x: 0.1, y: 0.2, w: 0.3, h: 0.4};
+  const scannedRegion = {page: 0, x: 0.25, y: 0.35, w: 0.15, h: 0.2};
+  const active = {...template, practiceModelPages: [modelPage], regions: [originalRegion]};
+  const override = {...active, regions: [{...originalRegion, practiceModelRegion: scannedRegion}]};
+  const calls = [];
+  const pixels = new Uint8ClampedArray(11 * 11 * 4).fill(255);
+  pixels.fill(0, (3 * 11 + 4) * 4, (3 * 11 + 4) * 4 + 3);
+  pixels.fill(0, (7 * 11 + 5) * 4, (7 * 11 + 5) * 4 + 3);
+  let output;
+  const priorDocument = globalThis.document;
+  globalThis.document = {createElement: () => ({
+    getContext: () => ({putImageData: image => { output = image; }}),
+  })};
+  try {
+    const ctx = {media: {async crop(page, region) {
+      calls.push({page, region});
+      return {width: 11, height: 11, getContext: () => ({getImageData: () => ({data: pixels.slice()})})};
+    }}};
+    assert.equal(await loadPracticeModel(ctx, template, "q1"), null);
+    assert.equal(calls.length, 0);
+    const first = await loadPracticeModel(ctx, active, "q1");
+    assert.equal(calls[0].page, modelPage);
+    assert.deepEqual(calls[0].region, {page: 0, x: 0.1, y: 0.2, w: 0.3, h: 0.4});
+    assert.deepEqual(first.bounds, {x: 4, y: 3, w: 2, h: 5});
+    assert.equal(output.data[3], 0);
+    assert.ok(output.data[(3 * 11 + 4) * 4 + 3] > 0 && output.data[(3 * 11 + 4) * 4 + 3] < 255);
+    await loadPracticeModel(ctx, override, "q1");
+    assert.deepEqual(calls[1].region, scannedRegion);
+    const unreadable = {media: {async crop() { throw new Error("Unreadable scan"); }}};
+    assert.equal(await loadPracticeModel(unreadable, override, "q1"), null);
+  } finally {
+    if (priorDocument === undefined) delete globalThis.document;
+    else globalThis.document = priorDocument;
+  }
+});

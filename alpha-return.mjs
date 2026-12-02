@@ -1,3 +1,4 @@
+import {practiceModelSource} from "./alpha-import.mjs";
 import {questionRegions, studentResult} from "./alpha-grading.mjs";
 
 import {pageSize} from "./alpha-media.mjs";
@@ -260,10 +261,57 @@ export function statisticsLines(template, region, statistics, options) {
   return lines;
 }
 
-export function practiceLayout(widthMm, heightMm, items, {practiceCellMm, practiceRepetitions} = {}) {
+function verticalPracticeLayout(widthMm, heightMm, items, margin, cell, repetitions) {
+  const labelHeight = 5;
+  const gap = 3.2;
+  const rightEdge = widthMm - margin;
+  const maxColumns = Math.floor((widthMm - 2 * margin) / cell);
+  let bandTop = margin + 21;
+  let bandHeight = 0;
+  let right = rightEdge;
+  const maxCharacters = Math.floor((heightMm - margin - bandTop - labelHeight) / cell);
+  const rows = [];
+  const result = overflow => ({margin, rows, overflow, direction: "vertical"});
+  if (maxColumns < 1 || maxCharacters < 1) return result(Boolean(items.length));
+
+  for (const item of items) {
+    const chars = Array.from(item.text.replace(/\s/gu, ""));
+    for (let index = 0; index < chars.length; index += maxCharacters) {
+      const part = chars.slice(index, index + maxCharacters);
+      const totalCopies = repetitions == null ? Math.min(4, maxColumns) : repetitions + 1;
+      const height = labelHeight + part.length * cell;
+      for (let drawn = 0; drawn < totalCopies;) {
+        const copies = Math.min(maxColumns, totalCopies - drawn);
+        if (copies * cell > right - margin + 0.000001) {
+          bandTop += bandHeight + gap;
+          bandHeight = 0;
+          right = rightEdge;
+        }
+        if (bandTop + height > heightMm - margin) return result(true);
+        rows.push({
+          x: right - cell, y: bandTop + labelHeight, cell, chars: part, copies,
+          id: item.id, offset: index, charCount: chars.length,
+          showModel: drawn === 0, label: index || drawn ? "" : item.label,
+        });
+        bandHeight = Math.max(bandHeight, height);
+        right -= copies * cell;
+        drawn += copies;
+      }
+      right -= gap;
+    }
+  }
+  return result(false);
+}
+
+export function practiceLayout(widthMm, heightMm, items, {
+  practiceCellMm, practiceRepetitions, practiceDirection,
+} = {}) {
   const margin = Math.min(13, Math.min(widthMm, heightMm) * 0.065);
   const rowGap = 3.2;
   const cell = practiceCellMm ?? Math.min(12.5, Math.max(7, Math.min(widthMm, heightMm) * 0.06));
+  if (practiceDirection === "vertical") {
+    return verticalPracticeLayout(widthMm, heightMm, items, margin, cell, practiceRepetitions);
+  }
   const labelWidth = Math.max(12, cell * 1.7);
   const maxColumns = Math.max(1, Math.floor((widthMm - 2 * margin - labelWidth) / cell));
   const maxWordLength = practiceRepetitions == null ? Math.max(1, Math.floor(maxColumns / 2)) : maxColumns;
@@ -277,10 +325,11 @@ export function practiceLayout(widthMm, heightMm, items, {practiceCellMm, practi
       const copiesPerRow = Math.floor(maxColumns / part.length);
       const totalCopies = practiceRepetitions == null ? Math.min(4, copiesPerRow) : practiceRepetitions + 1;
       for (let drawn = 0; drawn < totalCopies;) {
-        if (y + cell > heightMm - margin) return {margin, rows, overflow: true};
+        if (y + cell > heightMm - margin) return {margin, rows, overflow: true, direction: "horizontal"};
         const copies = Math.min(copiesPerRow, totalCopies - drawn);
         rows.push({
           x: margin + labelWidth, y, cell, chars: part, copies, showModel: drawn === 0,
+          id: item.id, offset: index, charCount: chars.length,
           label: index || drawn ? "" : item.label,
         });
         drawn += copies;
@@ -288,7 +337,7 @@ export function practiceLayout(widthMm, heightMm, items, {practiceCellMm, practi
       }
     }
   }
-  return {margin, rows, overflow: false};
+  return {margin, rows, overflow: false, direction: "horizontal"};
 }
 
 const printFont = '"Yu Gothic", Meiryo, sans-serif';
@@ -447,10 +496,97 @@ function drawRegionLines(drawing, rect, paragraphs, density, color) {
   return fits;
 }
 
-function drawPractice(drawing, descriptor, density, warnings, options) {
+export async function loadPracticeModel(ctx, template, questionId) {
+  const question = questionRegions(template).find(region => region.id === questionId);
+  const source = question && practiceModelSource(template, question);
+  if (!source) return null;
+
+  let cropped;
+  try {
+    cropped = await ctx.media.crop(source.page, source.rect, {maxEdge: 720});
+    const {width, height} = cropped;
+    const pixels = cropped.getContext("2d").getImageData(0, 0, width, height);
+    const data = pixels.data;
+    let left = width;
+    let top = height;
+    let right = -1;
+    let bottom = -1;
+    const edge = Math.floor(Math.min(width, height) * 0.02);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const index = (y * width + x) * 4;
+        const light = 0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2];
+        const inside = x >= edge && x < width - edge && y >= edge && y < height - edge;
+        const ink = inside ? Math.max(0, Math.min(1, (204 - light) / 108)) : 0;
+        const opacity = Math.round(ink * 117 * data[index + 3] / 255);
+        data[index] = 83;
+        data[index + 1] = 98;
+        data[index + 2] = 110;
+        data[index + 3] = opacity;
+        if (!opacity) continue;
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = Math.max(bottom, y);
+      }
+    }
+    if (right < left || bottom < top) return null;
+
+    const image = document.createElement("canvas");
+    image.width = width;
+    image.height = height;
+    image.getContext("2d").putImageData(pixels, 0, 0);
+    return {image, bounds: {x: left, y: top, w: right - left + 1, h: bottom - top + 1}};
+  } catch {
+    return null;
+  } finally {
+    if (cropped) {
+      cropped.width = 1;
+      cropped.height = 1;
+    }
+  }
+}
+
+function paintScannedModel(drawing, model, item, vertical) {
+  const {image, bounds} = model;
+  const {x, y, cell, chars, offset, charCount} = item;
+  const scanVertical = bounds.h > bounds.w;
+  const clip = (start, count) => scanVertical
+    ? {...bounds, y: bounds.y + bounds.h * start / charCount, h: bounds.h * count / charCount}
+    : {...bounds, x: bounds.x + bounds.w * start / charCount, w: bounds.w * count / charCount};
+  const inset = cell * 0.1;
+  function paint(sourceRect, target) {
+    const fit = fitImage(sourceRect.w, sourceRect.h, {
+      x: target.x + inset, y: target.y + inset, w: target.w - 2 * inset, h: target.h - 2 * inset,
+    });
+    drawing.drawImage(image, sourceRect.x, sourceRect.y, sourceRect.w, sourceRect.h, fit.x, fit.y, fit.w, fit.h);
+  }
+
+  if (charCount === 1 || scanVertical === vertical) {
+    paint(clip(offset, chars.length), {x, y, w: vertical ? cell : cell * chars.length,
+      h: vertical ? cell * chars.length : cell});
+    return;
+  }
+
+  chars.forEach((_char, index) => {
+    paint(clip(offset + index, 1), {x: x + (vertical ? 0 : index * cell),
+      y: y + (vertical ? index * cell : 0), w: cell, h: cell});
+  });
+}
+
+
+async function drawPractice(drawing, descriptor, density, warnings, options, ctx, template) {
   const {widthMm, heightMm, row, cohort, practice} = descriptor;
   const layout = practiceLayout(widthMm, heightMm, practice, options);
   const {margin} = layout;
+  const vertical = layout.direction === "vertical";
+  const cachedModels = options.practiceModels ?? new Map();
+  const ids = [...new Set(layout.rows.filter(item => item.showModel).map(item => item.id))];
+  const models = new Map(await Promise.all(ids.map(async id => {
+    if (!cachedModels.has(id)) cachedModels.set(id, loadPracticeModel(ctx, template, id));
+    return [id, await cachedModels.get(id)];
+  })));
+
   drawing.save();
   drawing.scale(density, density);
   drawing.fillStyle = "#222c33";
@@ -463,33 +599,41 @@ function drawPractice(drawing, descriptor, density, warnings, options) {
   drawing.fillText("手本をなぞり、空いているマスに書きましょう。", margin, margin + 14, widthMm - margin * 2);
   for (const item of layout.rows) {
     const {x, y, cell, chars, copies, showModel, label} = item;
-    drawing.textAlign = "left";
+    const model = showModel ? models.get(item.id) : null;
+    drawing.textAlign = vertical ? "center" : "left";
     drawing.textBaseline = "middle";
     drawing.fillStyle = "#303b43";
     drawing.font = "600 3.2px " + printFont;
-    drawing.fillText(label, margin, y + cell / 2, x - margin - 2);
-    for (let column = 0; column < chars.length * copies; column += 1) {
-      const left = x + column * cell;
-      drawing.strokeStyle = column % chars.length ? "#90989c" : "#505d67";
+    if (label) {
+      if (vertical) drawing.fillText(label, x + cell / 2, y - 2.5, cell);
+      else drawing.fillText(label, margin, y + cell / 2, x - margin - 2);
+    }
+
+    for (let index = 0; index < chars.length * copies; index += 1) {
+      const charIndex = index % chars.length;
+      const left = vertical ? x - Math.floor(index / chars.length) * cell : x + index * cell;
+      const top = vertical ? y + charIndex * cell : y;
+      drawing.strokeStyle = charIndex ? "#90989c" : "#505d67";
       drawing.lineWidth = 0.24;
-      drawing.strokeRect(left, y, cell, cell);
+      drawing.strokeRect(left, top, cell, cell);
       drawing.strokeStyle = "#aeb5bc";
       drawing.lineWidth = 0.16;
       drawing.setLineDash([0.45, 0.55]);
       drawing.beginPath();
-      drawing.moveTo(left + cell / 2, y);
-      drawing.lineTo(left + cell / 2, y + cell);
-      drawing.moveTo(left, y + cell / 2);
-      drawing.lineTo(left + cell, y + cell / 2);
+      drawing.moveTo(left + cell / 2, top);
+      drawing.lineTo(left + cell / 2, top + cell);
+      drawing.moveTo(left, top + cell / 2);
+      drawing.lineTo(left + cell, top + cell / 2);
       drawing.stroke();
       drawing.setLineDash([]);
-      if (showModel && column < chars.length) {
+      if (showModel && !model && index < chars.length) {
         drawing.fillStyle = "#a9afb5";
         drawing.font = cell * 0.72 + "px " + practiceFont;
         drawing.textAlign = "center";
-        drawing.fillText(chars[column], left + cell / 2, y + cell / 2);
+        drawing.fillText(chars[charIndex], left + cell / 2, top + cell / 2);
       }
     }
+    if (model) paintScannedModel(drawing, model, item, vertical);
   }
   drawing.restore();
   if (layout.overflow) warnings.push("漢字練習が裏面に収まりません。マスを小さくするか、練習回数や掲載する語句を減らしてください。");
@@ -511,7 +655,7 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
   drawing.fillRect(0, 0, canvas.width, canvas.height);
   const warnings = [];
 
-  if (descriptor.kind === "practice") drawPractice(drawing, descriptor, density, warnings, options);
+  if (descriptor.kind === "practice") await drawPractice(drawing, descriptor, density, warnings, options, ctx, session.template);
   if (descriptor.kind !== "test") return {canvas, warnings};
 
   const template = session.template;
@@ -634,6 +778,7 @@ export function renderIndividual(ctx, sessionId) {
   const classes = (session.cohorts ?? []).filter(cohort => eligible.some(student => student.cohort === cohort));
   const options = {
     layout: "duplex", paper: "original", orientation: "original", statsScope: "class",
+    practiceDirection: "vertical", practiceModels: new Map(),
     studentKeys: new Set(eligible.map(student => student.key)),
     modelQuestionIds: new Set(modelQuestions.map(question => question.id)),
     excludedPracticeByStudent: new Map(),
@@ -683,6 +828,10 @@ export function renderIndividual(ctx, sessionId) {
     refresh(null, true);
   });
   const practiceControls = el("div", {class: "return-setting-details", hidden: true}, partialChoice,
+    field("書字方向", selectControl([["vertical", "縦書き"], ["horizontal", "横書き"]], value => {
+      options.practiceDirection = value;
+      refresh(null, true);
+    })),
     field("マスの大きさ（mm）", practiceNumber("practiceCellMm", 5, 24, 0.5)),
     field("語句ごとの練習回数", practiceNumber("practiceRepetitions", 1, 20, 1)),
     el("p", {class: "muted"}, "練習回数に手本は含まれません。"));
