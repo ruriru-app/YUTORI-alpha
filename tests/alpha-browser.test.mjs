@@ -1,0 +1,228 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import {dirname,extname,resolve,join,sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const app=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const chrome=[
+  process.env.YUTORI_ALPHA_CHROME,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/chromium',
+].find(path=>path&&existsSync(path));
+
+const types={'.html':'text/html','.mjs':'text/javascript','.js':'text/javascript','.css':'text/css',
+  '.svg':'image/svg+xml','.png':'image/png','.webmanifest':'application/manifest+json'};
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function until(fn,description) {
+  for (let tries=0;tries<150;tries++) {
+    const value=await fn().catch(()=>false);
+    if (value) return value;
+    await sleep(80);
+  }
+  throw new Error('Timed out: '+description);
+}
+function serverForApp() {
+  return createServer(async (request,response)=>{
+    try {
+      const url=new URL(request.url,'http://127.0.0.1');
+      if (url.pathname==='/__setup__') {
+        response.writeHead(200,{'content-type':'text/html'});
+        response.end('<!doctype html><title>Test fixture</title>');
+        return;
+      }
+      const file=resolve(app,url.pathname==='/'?'index.html':'.'+decodeURIComponent(url.pathname));
+      if (!file.startsWith(app+sep)) throw new Error('out of scope');
+      const data=await readFile(file);
+      response.writeHead(200,{'content-type':types[extname(file)] || 'application/octet-stream'});
+      response.end(data);
+    } catch { response.writeHead(404).end(); }
+  });
+}
+async function tabFor(browser,profile) {
+  const port=await until(async()=>Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]),'Chrome');
+  const listing=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+  const socket=new WebSocket(listing.find(tab=>tab.type==='page').webSocketDebuggerUrl);
+  await once(socket,'open');
+  let counter=0;
+  const waits=new Map();
+  socket.addEventListener('message',event=>{
+    const result=JSON.parse(event.data);
+    const promise=waits.get(result.id);
+    if (!promise) return;
+    waits.delete(result.id);
+    if (result.error) promise.reject(new Error(result.error.message));
+    else promise.resolve(result.result);
+  });
+  return {
+    close:()=>socket.close(),
+    call(method,params={}) {
+      return new Promise((resolve,reject)=>{
+        const id=++counter;
+        waits.set(id,{resolve,reject});
+        socket.send(JSON.stringify({id,method,params}));
+      });
+    },
+  };
+}
+async function classroomFixture() {
+  const {openStore}=await import('/alpha-store.mjs');
+  const ctx=document.createElement('canvas');
+  ctx.width=630;ctx.height=891;
+  const pen=ctx.getContext('2d');
+  pen.fillStyle='#fff';pen.fillRect(0,0,630,891);
+  pen.fillStyle='#dde8fa';pen.fillRect(44,38,542,74);
+  pen.fillStyle='#24344a';pen.font='24px sans-serif';pen.fillText('漢字テスト',70,84);
+  pen.strokeStyle='#72839b';pen.lineWidth=3;pen.strokeRect(90,245,400,120);
+  pen.fillText('学校の森',118,310);
+  const page={width:630,height:891,mmWidth:210,mmHeight:297,dataUrl:ctx.toDataURL('image/jpeg')};
+  const copy=id=>({...page,id});
+  const template={id:'template',name:'漢字まとめ',grade:'6',subject:'国語',criteria:['知識・技能','思考・判断'],
+    pages:[copy('original1'),copy('original2')],regions:[
+      {id:'q1',kind:'answer',page:0,label:'1',answer:'森林',practice:'森林',points:5,criterion:'知識・技能',x:.14,y:.274,w:.64,h:.135},
+      {id:'q2',kind:'answer',page:1,label:'2',answer:'木立',practice:'木立',points:5,criterion:'思考・判断',x:.14,y:.274,w:.64,h:.135},
+      {id:'score1',kind:'score',page:0,label:'知識・技能',criterion:'知識・技能',scope:'',x:.76,y:.045,w:.14,h:.05},
+      {id:'stats1',kind:'stats',page:0,label:'集計',x:.13,y:.58,w:.66,h:.13},
+      {id:'model1',kind:'model',page:1,label:'模範解答',x:.13,y:.60,w:.66,h:.22},
+    ]};
+  const alice={studentId:'s1',no:'1',name:'青木 海',confirmed:true,pages:[copy('a1'),copy('a2')],grades:{
+    q1:{mark:'ng',points:0,notes:[{kind:'line',x:.23,y:.33,x2:.48,y2:.33}]},q2:{mark:'ok',points:5}}};
+  const bob={studentId:'s2',no:'2',name:'高橋 花',confirmed:true,pages:[copy('b1'),copy('b2')],grades:{
+    q1:{mark:'ok',points:5},q2:{mark:'ok',points:5}}};
+  const cohort={classId:'class',name:'1組',school:'サンプル小学校',grade:'6',
+    rows:[alice,bob,{studentId:'s3',no:'3',name:'吉田 陸',absent:true,confirmed:false,pages:[null,null],grades:{}}]};
+  const session={id:'session',name:template.name,template,year:'2026',term:'term2',grade:'6',subject:template.subject,cohorts:[cohort],createdAt:Date.now(),finished:true};
+  const first=await openStore();
+  const stale=await openStore();
+  await first.save({templates:[template,{...template,id:'other-template',name:'計算テスト',grade:'4',subject:'算数'}],classes:[],sessions:[session]});
+  try { await stale.save({templates:[],classes:[],sessions:[]}); }
+  catch (error) { return error.message; }
+  return '';
+}
+
+test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-ready PDF', {skip:!chrome,timeout:45000}, async()=>{
+  const profile=await mkdtemp(join(tmpdir(),'yutori-alpha-cdp-'));
+  const server=serverForApp();
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const origin=process.env.YUTORI_ALPHA_TEST_ORIGIN || ('http://127.0.0.1:'+server.address().port);
+  const child=spawn(chrome,['--headless=new','--disable-gpu','--disable-sync','--no-first-run',
+    '--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore',windowsHide:true});
+  let cdp;
+  try {
+    cdp=await tabFor(child,profile);
+    const evaluate=async expression=>{
+      const result=await cdp.call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,userGesture:true});
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+      return result.result.value;
+    };
+    await cdp.call('Page.enable');
+    await cdp.call('Browser.setDownloadBehavior',{behavior:'deny'});
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await cdp.call('Page.navigate',{url:origin+'/__setup__'});
+    if (process.env.YUTORI_ALPHA_TEST_ORIGIN) await cdp.call('Page.navigate',{url:origin+'/'});
+    await until(()=>evaluate("location.origin==="+JSON.stringify(origin)+" && document.readyState!=='loading'"),'fixture is on the app origin');
+    assert.match(await evaluate('('+classroomFixture.toString()+')()'),/別の画面/);
+    await cdp.call('Page.navigate',{url:origin+'/'});
+    const waitText=text=>until(()=>evaluate('document.getElementById("workspace")?.innerText.includes('+JSON.stringify(text)+')'),text);
+    const click=text=>evaluate('Array.from(document.querySelectorAll("button")).find(el=>el.textContent.trim()==='+JSON.stringify(text)+').click()');
+    const check=text=>evaluate('Array.from(document.querySelectorAll("label")).find(el=>el.innerText.trim()==='+JSON.stringify(text)+').querySelector("input").click()');
+    const setSelect=(text,value)=>evaluate('(()=>{const select=Array.from(document.querySelectorAll("label")).find(el=>el.innerText.includes('+JSON.stringify(text)
+      +')).querySelector("select");select.value='+JSON.stringify(value)+';select.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await waitText('漢字まとめ');
+    assert.equal(await evaluate('document.title'),'YUTORIα');
+    const branding=await evaluate("({logo:document.querySelector('.brand img')?.getAttribute('src'),symbol:document.querySelector('link[rel=icon]')?.getAttribute('href')})");
+    assert.deepEqual(branding,{logo:'assets/yutori-alpha-logo.svg',symbol:'assets/yutori-alpha-symbol.svg'});
+    await until(()=>evaluate("document.querySelector('.brand img').naturalWidth > 0"),'YUTORIα logo');
+    const iconSources=await evaluate("fetch('manifest.webmanifest').then(response=>response.json()).then(manifest=>manifest.icons.map(icon=>icon.src))");
+    assert.deepEqual(iconSources.toSorted(),[
+      'assets/yutori-alpha-symbol-192.png',
+      'assets/yutori-alpha-symbol-512.png',
+      'assets/yutori-alpha-symbol.svg',
+    ]);
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar').getBoundingClientRect().right < document.querySelector('.workspace-main').getBoundingClientRect().left"), true);
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar #test-grade-filter') !== null"),true);
+    await setSelect('学年','4');
+    assert.equal(await evaluate("document.querySelector('.workspace-main').innerText.includes('計算テスト') && !document.querySelector('.workspace-main').innerText.includes('漢字まとめ')"),true);
+    await click('条件をリセット');
+    await waitText('漢字まとめ');
+    await evaluate("document.querySelector('.workspace-sidebar-toggle').click()");
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar-body').hidden"),true);
+    await evaluate("document.querySelector('.workspace-sidebar-toggle').click()");
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar-body').hidden"),false);
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    assert.equal(await evaluate("document.querySelector('.brand').getBoundingClientRect().right <= document.querySelector('.header-tools').getBoundingClientRect().left"),true);
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar').getBoundingClientRect().bottom < document.querySelector('.workspace-main').getBoundingClientRect().top"),true);
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    const toolbar = await evaluate("Array.from(document.querySelectorAll('.header-tools button')).map(button => [button.getAttribute('aria-label'), button.querySelector('img')?.getAttribute('src')])");
+    assert.deepEqual(toolbar, [
+      ['ホーム','assets/yutori-app-icon.svg'],
+      ['バックアップ保存','assets/backup.svg'],
+      ['各種設定','assets/settings.svg'],
+    ]);
+    const clickIcon=label=>evaluate('document.querySelector(".header-tools button[aria-label="+JSON.stringify('+JSON.stringify(label)+')+"]").click()');
+    await clickIcon('各種設定');
+    await waitText('クラス名簿を登録');
+    await waitText('バックアップから復元');
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('バックアップから復元') && document.querySelector('.workspace-main form') !== null"),true);
+    await clickIcon('ホーム');
+    await waitText('漢字まとめ');
+    assert.equal(await evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"),'#8bb7e8');
+    if (process.env.YUTORI_ALPHA_SCREENSHOT) {
+      const shot=await cdp.call('Page.captureScreenshot',{format:'png'});
+      await writeFile(process.env.YUTORI_ALPHA_SCREENSHOT,Buffer.from(shot.data,'base64'));
+    }
+    await evaluate("window.capture=[]; const make=URL.createObjectURL.bind(URL); URL.createObjectURL=blob=>{capture.push(blob);return make(blob)};");
+    await clickIcon('バックアップ保存');
+    await until(()=>evaluate("capture.some(blob=>blob.type==='application/json')"),'header backup download');
+    const backup=JSON.parse(await evaluate("capture.find(blob=>blob.type==='application/json').text()"));
+    assert.equal(backup.kind,'yutori-alpha-backup');
+    assert.equal(backup.metadata.templates[0].name,'漢字まとめ');
+    await click('採点');
+    await click('採点を開く');
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('次の設問') && document.querySelector('.workspace-main .grade-grid') !== null"),true);
+    await click('結果出力');
+    await waitText('CSVプレビュー');
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('テストとクラスを選択') && document.querySelector('.workspace-main').innerText.includes('CSVプレビュー')"),true);
+    await click('CSVを保存');
+    const csv=await evaluate("capture.find(blob=>blob.type.startsWith('text/csv')).text()");
+    assert.match(csv, /知識・技能.*思考・判断/);
+    assert.match(csv, /"1組",1,"青木 海",0,5/);
+    assert.match(csv, /"1組",3,"吉田 陸","欠席","欠席"/);
+    await click('個票出力');
+    await click('返却用PDFを作成');
+    await waitText('用紙と面付け');
+    assert.equal(await evaluate("document.querySelector('.workspace-sidebar .return-settings') !== null && document.querySelector('.workspace-main .return-preview') !== null"),true);
+    await setSelect('答案の配置','two-up');
+    await check('模範解答を載せる');
+    await check('設問別正答率を載せる');
+    await click('返却用PDFを保存');
+    await until(()=>evaluate("capture.filter(blob=>blob.type==='application/pdf').length===1"),'two-up PDF');
+    assert.match(await evaluate("capture.filter(blob=>blob.type==='application/pdf')[0].text()"), /\/Count 2\b/);
+    await check('漢字練習を裏面に付ける');
+    await click('返却用PDFを保存');
+    await until(()=>evaluate("capture.filter(blob=>blob.type==='application/pdf').length===2"),'kanji practice PDF');
+    const practicePdf=await evaluate("capture.filter(blob=>blob.type==='application/pdf')[1].text()");
+    assert.match(practicePdf,/^%PDF/);
+    assert.match(practicePdf,/\/Count 4\b/);
+    assert.equal(await evaluate("(async()=>{ const pdf=capture.filter(blob=>blob.type==='application/pdf')[1]; const file=new File([pdf],'retained.pdf',{type:'application/pdf'}); const media=await import('/alpha-media.mjs'); const pages=await media.readPdf(file); return pages.length===4 && pages.every(page=>page.sourcePdf===pages[0].sourcePdf) && pages[0].sourcePdf.name==='retained.pdf' && pages[0].sourcePdf.dataUrl.startsWith('data:application/pdf;base64,'); })()"), true);
+    await until(()=>evaluate('Boolean(navigator.serviceWorker.controller)'), 'offline cache');
+    await cdp.call('Network.enable');
+    await cdp.call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
+    await cdp.call('Page.reload');
+    await waitText('漢字まとめ');
+  } finally {
+    cdp?.close();
+    child.kill();
+    await Promise.race([once(child,'exit'),sleep(600)]);
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+    if (dirname(profile)===tmpdir()) await rm(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100}).catch(()=>{});
+  }
+});

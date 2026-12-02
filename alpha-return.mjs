@@ -1,0 +1,930 @@
+import {questionRegions, studentResult} from "./alpha-grading.mjs";
+
+import {pageSize} from "./alpha-media.mjs";
+
+const paperSizes = {
+  A3: [297, 420],
+  B4: [257, 364],
+  A4: [210, 297],
+  B5: [182, 257],
+  A5: [148, 210],
+};
+const resultMarks = new Set(["ok", "ng", "partial"]);
+
+function resolvePaperSize(sourcePage, options) {
+  let {mmWidth: widthMm, mmHeight: heightMm} = pageSize(sourcePage);
+  const selected = paperSizes[options.paper];
+  if (Array.isArray(selected)) {
+    const sourceLandscape = widthMm > heightMm;
+    [widthMm, heightMm] = sourceLandscape ? [selected[1], selected[0]] : selected;
+  }
+  if ((options.orientation === "portrait" && widthMm > heightMm)
+    || (options.orientation === "landscape" && widthMm < heightMm)) {
+    [widthMm, heightMm] = [heightMm, widthMm];
+  }
+  return {widthMm, heightMm};
+}
+
+function studentKey(cohort, row) {
+  return JSON.stringify([cohort.classId, row.studentId ?? row.no]);
+}
+
+function completeStudents(session) {
+  return (session.cohorts ?? []).flatMap(cohort =>
+    (cohort.rows ?? []).filter(row => studentResult(session.template, row).status === "complete")
+      .map(row => ({cohort, row, key: studentKey(cohort, row)})));
+}
+
+export function practiceItems(template, row, {includePartial = false, selectedIds, excludedIds = new Set()} = {}) {
+  const selected = selectedIds == null ? null : new Set(selectedIds);
+  return questionRegions(template).flatMap((question, index) => {
+    if ((selected && !selected.has(question.id)) || excludedIds.has(question.id)) return [];
+    const mark = row.grades?.[question.id]?.mark;
+    if (mark !== "ng" && !(includePartial && mark === "partial")) return [];
+    if (question.practice === false) return [];
+    const custom = question.practiceText ?? question.practice;
+    const practice = typeof custom === "string" ? custom.trim() : "";
+    const answer = String(question.answer ?? "").trim();
+    const text = practice || (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(answer) ? answer : "");
+    if (!text) return [];
+    return [{id: question.id, label: question.label || String(index + 1), text}];
+  });
+}
+
+export function makeReturnPlan(session, options = {}) {
+  const sourcePages = session.template?.pages ?? [];
+  if (!sourcePages.length) return [];
+  const practice = Boolean(options.practice) && sourcePages.length <= 2;
+  const groupSize = practice || options.layout === "two-up" ? 2 : 1;
+  const groups = [];
+  for (let start = 0; start < sourcePages.length; start += groupSize) {
+    groups.push(sourcePages.slice(start, start + groupSize).map((_page, index) => start + index));
+  }
+  const selected = options.studentKeys == null ? null : new Set(options.studentKeys);
+  return completeStudents(session).flatMap(student => {
+    if (options.classId && student.cohort.classId !== options.classId) return [];
+    if (selected && !selected.has(student.key)) return [];
+    const plan = groups.map((pages, index) => ({
+      ...student, kind: "test", pages, side: index + 1,
+      ...resolvePaperSize(sourcePages[pages[0]], options),
+    }));
+    if (practice) {
+      const items = practiceItems(session.template, student.row, {
+        includePartial: options.includePartial,
+        excludedIds: options.excludedPracticeByStudent?.get(student.key),
+      });
+      const {widthMm, heightMm} = plan[0];
+      plan.push({...student, kind: items.length ? "practice" : "blank", pages: [], side: 2, widthMm, heightMm, practice: items});
+    } else if (options.pairDuplex && groupSize === 1 && plan.length > 1 && plan.length % 2) {
+      const {widthMm, heightMm} = plan.at(-1);
+      plan.push({...student, kind: "blank", pages: [], side: plan.length + 1, widthMm, heightMm});
+    }
+    return plan;
+  });
+}
+
+function scopedQuestions(template, region) {
+  const allPages = region.scope == null || region.scope === "" || region.scope === "all";
+  return questionRegions(template).filter(question =>
+    (allPages || Number(question.page ?? 0) === Number(region.scope))
+    && (!region.criterion || question.criterion === region.criterion));
+}
+
+export function scoreForRegion(template, row, region) {
+  const scoped = {...template, regions: scopedQuestions(template, region)};
+  const {points, max} = studentResult(scoped, row);
+  return {points, max};
+}
+
+export function returnStatistics(session, cohort, scope = "class", region = {}) {
+  const grade = String(cohort.grade || session.grade || "");
+  const cohorts = scope === "grade" && grade
+    ? (session.cohorts ?? []).filter(item => String(item.grade || session.grade || "") === grade)
+    : [cohort];
+  const rows = cohorts.flatMap(item => item.rows ?? []);
+  const questions = questionRegions(session.template);
+  const correctRates = Object.fromEntries(questions.map(question => {
+    let correct = 0;
+    let assessed = 0;
+    for (const row of rows) {
+      if (!row.confirmed || row.absent || !row.pages?.[Number(question.page ?? 0)]) continue;
+      const mark = row.grades?.[question.id]?.mark;
+      if (!resultMarks.has(mark)) continue;
+      assessed += 1;
+      if (mark === "ok") correct += 1;
+    }
+    return [question.id, assessed ? 100 * correct / assessed : null];
+  }));
+  const scoped = {...session.template, regions: scopedQuestions(session.template, region)};
+  const results = rows.flatMap(row => {
+    const result = studentResult(session.template, row);
+    if (result.status !== "complete") return [];
+    return [scoped.regions.length === questions.length ? result : studentResult(scoped, row)];
+  });
+  const criteria = session.template.criteria?.length ? session.template.criteria : [""];
+  const averages = Object.fromEntries(criteria.map(criterion => {
+    const sum = results.reduce((total, result) =>
+      total + (criterion ? result.byCriterion[criterion]?.points ?? 0 : result.points), 0);
+    return [criterion, results.length ? sum / results.length : null];
+  }));
+  return {correctRates, averages};
+}
+
+export function fitImage(imageWidth, imageHeight, slot) {
+  const ratio = Math.min(slot.w / imageWidth, slot.h / imageHeight);
+  const w = imageWidth * ratio;
+  const h = imageHeight * ratio;
+  return {x: slot.x + (slot.w - w) / 2, y: slot.y + (slot.h - h) / 2, w, h};
+}
+
+export function pagePlacements(width, height, images) {
+  if (images.length < 2) {
+    return images.map(image => fitImage(image.width, image.height, {x: 0, y: 0, w: width, h: height}));
+  }
+  const inset = Math.min(width, height) * 0.012;
+  const fullWidth = width - 2 * inset;
+  const fullHeight = height - 2 * inset;
+  const halfWidth = (fullWidth - inset) / 2;
+  const halfHeight = (fullHeight - inset) / 2;
+  const horizontal = images.map((image, index) => fitImage(image.width, image.height, {
+    x: inset + index * (halfWidth + inset), y: inset, w: halfWidth, h: fullHeight,
+  }));
+  const vertical = images.map((image, index) => fitImage(image.width, image.height, {
+    x: inset, y: inset + index * (halfHeight + inset), w: fullWidth, h: halfHeight,
+  }));
+  const area = placements => placements.reduce((sum, item) => sum + item.w * item.h, 0);
+  return area(horizontal) >= area(vertical) ? horizontal : vertical;
+}
+
+function toPoints(mm) {
+  return Number((mm * 72 / 25.4).toFixed(3));
+}
+
+export function buildReturnPdf(images) {
+  if (!images.length) throw new Error("PDFに出力するページがありません。");
+  const encoder = new TextEncoder();
+  const chunks = [];
+  const offsets = [0];
+  let length = 0;
+
+  function append(value) {
+    const bytes = typeof value === "string" ? encoder.encode(value) : value;
+    chunks.push(bytes);
+    length += bytes.length;
+  }
+
+  function object(id, ...parts) {
+    offsets[id] = length;
+    append(id + " 0 obj\n");
+    for (const part of parts) append(part);
+    append("\nendobj\n");
+  }
+
+  let nextId = 3;
+  const pageIds = images.map(image => {
+    const id = nextId;
+    nextId += image.jpeg ? 3 : 2;
+    return id;
+  });
+
+  append("%PDF-1.4\n");
+  append(new Uint8Array([37, 226, 227, 207, 211, 10]));
+  object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  object(2, "<< /Type /Pages /Count " + pageIds.length + " /Kids [" + pageIds.map(id => id + " 0 R").join(" ") + "] >>");
+
+  images.forEach((image, index) => {
+    const id = pageIds[index];
+    const width = toPoints(image.widthMm);
+    const height = toPoints(image.heightMm);
+    const contentId = id + 1;
+    const imageId = id + 2;
+    const resources = image.jpeg ? "<< /XObject << /Im0 " + imageId + " 0 R >> >>" : "<< >>";
+    const box = "[0 0 " + width + " " + height + "]";
+    object(id, "<< /Type /Page /Parent 2 0 R /MediaBox " + box + " /Resources " + resources + " /Contents " + contentId + " 0 R >>");
+    const drawing = image.jpeg ? "q\n" + width + " 0 0 " + height + " 0 0 cm\n/Im0 Do\nQ\n" : "";
+    object(contentId, "<< /Length " + drawing.length + " >>\nstream\n", drawing, "\nendstream");
+    if (image.jpeg) {
+      const properties = "/Width " + image.width + " /Height " + image.height + " /ColorSpace /DeviceRGB /BitsPerComponent 8";
+      object(imageId, "<< /Type /XObject /Subtype /Image " + properties + " /Filter /DCTDecode /Length " + image.jpeg.length + " >>\nstream\n", image.jpeg, "\nendstream");
+    }
+  });
+
+  const xref = length;
+  append("xref\n0 " + offsets.length + "\n0000000000 65535 f \n");
+  for (const value of offsets.slice(1)) append(String(value).padStart(10, "0") + " 00000 n \n");
+  append("trailer\n<< /Size " + offsets.length + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n");
+
+  const result = new Uint8Array(length);
+  let position = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, position);
+    position += chunk.length;
+  }
+  return result;
+}
+
+export function modelAnswerLines(template, selectedIds) {
+  const questions = questionRegions(template);
+  const selected = selectedIds == null ? null : new Set(selectedIds);
+  return questions.flatMap((question, index) => {
+    const answer = String(question.answer ?? "").trim();
+    if (!answer || (selected && !selected.has(question.id))) return [];
+    return [(question.label || String(index + 1)) + "　" + answer];
+  });
+}
+
+function displayStatistic(value, unit) {
+  return value == null ? "—" : String(Number(value.toFixed(1))) + unit;
+}
+
+export function statisticsLines(template, region, statistics, options) {
+  const lines = [];
+  const questions = scopedQuestions(template, region);
+  const questionsInScope = new Set(questions.map(question => question.id));
+  const scopeLabel = options.statsScope === "grade" ? "学年" : "クラス";
+  if (options.correctRate) {
+    lines.push(scopeLabel + "の正答率");
+    questionRegions(template).forEach((question, index) => {
+      if (questionsInScope.has(question.id)) {
+        lines.push((question.label || String(index + 1)) + "　" + displayStatistic(statistics.correctRates[question.id], "%"));
+      }
+    });
+  }
+  if (options.averages) {
+    lines.push(scopeLabel + "の平均点");
+    for (const [criterion, average] of Object.entries(statistics.averages)) {
+      if (region.criterion && criterion !== region.criterion) continue;
+      lines.push((criterion || "合計") + "　" + displayStatistic(average, "点"));
+    }
+  }
+  return lines;
+}
+
+export function practiceLayout(widthMm, heightMm, items) {
+  const margin = Math.min(13, Math.min(widthMm, heightMm) * 0.065);
+  const rowGap = 3.2;
+  const cell = Math.min(12.5, Math.max(7, Math.min(widthMm, heightMm) * 0.06));
+  const labelWidth = Math.max(12, cell * 1.7);
+  const maxColumns = Math.max(1, Math.floor((widthMm - 2 * margin - labelWidth) / cell));
+  const maxWordLength = Math.max(1, Math.floor(maxColumns / 2));
+  const rows = [];
+  let y = margin + 21;
+
+  for (const item of items) {
+    const chars = Array.from(item.text.replace(/\s/gu, ""));
+    for (let index = 0; index < chars.length; index += maxWordLength) {
+      if (y + cell > heightMm - margin) return {margin, rows, overflow: true};
+      const part = chars.slice(index, index + maxWordLength);
+      const copies = Math.min(4, Math.floor(maxColumns / part.length));
+      rows.push({
+        x: margin + labelWidth, y, cell, chars: part, copies,
+        label: index ? "" : item.label,
+      });
+      y += cell + rowGap;
+    }
+  }
+  return {margin, rows, overflow: false};
+}
+
+const printFont = '"Yu Gothic", Meiryo, sans-serif';
+const practiceFont = '"UD Digi Kyokasho N-R", "Yu Kyokasho", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif';
+const markAssets = {
+  ok: ["grade-circle-hand.svg", "〇"],
+  ng: ["grade-cross-hand.svg", "✓"],
+  partial: ["grade-triangle-hand.svg", "△"],
+};
+const cachedMarks = new Map();
+const markOpacity = 0.55;
+
+function loadMark(mark) {
+  if (!cachedMarks.has(mark)) {
+    const image = new Image();
+    cachedMarks.set(mark, new Promise(resolve => {
+      image.onload = () => resolve(image);
+      image.onerror = () => resolve(null);
+      image.src = new URL("./assets/" + markAssets[mark][0], import.meta.url).href;
+    }));
+  }
+  return cachedMarks.get(mark);
+}
+
+function rectOnCanvas(placement, region) {
+  return {
+    x: placement.x + Number(region.x) * placement.w,
+    y: placement.y + Number(region.y) * placement.h,
+    w: Number(region.w) * placement.w,
+    h: Number(region.h) * placement.h,
+  };
+}
+
+function hasArea(rect) {
+  return [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.w > 0 && rect.h > 0;
+}
+
+function clipTo(drawing, rect) {
+  drawing.beginPath();
+  drawing.rect(rect.x, rect.y, rect.w, rect.h);
+  drawing.clip();
+}
+
+function drawMark(drawing, mark, image, rect, density) {
+  const extent = Math.min(Math.max(rect.w * 0.38, rect.h * 0.78), 13 * density);
+  const centerX = rect.x + rect.w / 2;
+  const centerY = rect.y + rect.h / 2;
+  drawing.save();
+  drawing.globalAlpha = markOpacity;
+  if (image) {
+    const {x, y, w, h} = fitImage(image.naturalWidth, image.naturalHeight, {
+      x: centerX - extent / 2, y: centerY - extent / 2, w: extent, h: extent,
+    });
+    drawing.drawImage(image, x, y, w, h);
+  } else {
+    drawing.fillStyle = "#ec0014";
+    drawing.font = "700 " + extent + "px " + printFont;
+    drawing.textAlign = "center";
+    drawing.textBaseline = "middle";
+    drawing.fillText(markAssets[mark][1], centerX, centerY);
+  }
+  drawing.restore();
+}
+
+export function noteTextAnchor(placement, note) {
+  const right = Number(note.x) > 0.72;
+  const fraction = right ? Number(note.x) : 1 - Number(note.x);
+  return {align: right ? "right" : "left", bottom: Number(note.y) > 0.94, width: fraction * placement.w};
+}
+
+function drawNotes(drawing, placement, notes, density) {
+  drawing.save();
+  drawing.fillStyle = "#ad0718";
+  drawing.strokeStyle = "#cc1028";
+  drawing.lineCap = "round";
+  drawing.lineWidth = Math.max(1, 0.35 * density);
+  drawing.font = "600 " + (2.6 * density) + "px " + printFont;
+  drawing.textBaseline = "top";
+  for (const note of notes) {
+    const x = placement.x + Number(note.x) * placement.w;
+    const y = placement.y + Number(note.y) * placement.h;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (note.kind === "line") {
+      const x2 = placement.x + Number(note.x2) * placement.w;
+      const y2 = placement.y + Number(note.y2) * placement.h;
+      if (!Number.isFinite(x2) || !Number.isFinite(y2)) continue;
+      drawing.beginPath();
+      drawing.moveTo(x, y);
+      drawing.lineTo(x2, y2);
+      drawing.stroke();
+    } else if (note.kind === "text") {
+      const anchor = noteTextAnchor(placement, note);
+      const available = anchor.width - density * 0.5;
+      if (available <= 0) continue;
+      drawing.textAlign = anchor.align;
+      const lines = wrapLines(drawing, [String(note.text ?? "")], available);
+      const step = 3 * density;
+      const firstY = anchor.bottom ? Math.max(placement.y, y - step * lines.length) : y;
+      lines.forEach((line, index) => drawing.fillText(line, x, firstY + step * index, available));
+    }
+  }
+  drawing.restore();
+}
+
+function drawScore(drawing, rect, score, density) {
+  drawing.save();
+  clipTo(drawing, rect);
+  drawing.textAlign = "center";
+  drawing.textBaseline = "middle";
+  drawing.fillStyle = "#b60824";
+  drawing.font = "700 " + Math.min(rect.h * 0.72, 7.5 * density) + "px " + printFont;
+  drawing.fillText(String(score), rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w * 0.92);
+  drawing.restore();
+}
+
+function wrapLines(drawing, paragraphs, maxWidth) {
+  const rows = [];
+  for (const paragraph of paragraphs) {
+    for (const originalLine of paragraph.split(/\r?\n/u)) {
+      let row = "";
+      for (const char of originalLine) {
+        if (row && drawing.measureText(row + char).width > maxWidth) {
+          rows.push(row);
+          row = "";
+        }
+        row += char;
+      }
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+function drawRegionLines(drawing, rect, paragraphs, density, color) {
+  if (!paragraphs.length) return true;
+  drawing.save();
+  clipTo(drawing, rect);
+  drawing.textBaseline = "top";
+  drawing.fillStyle = color;
+  const inset = Math.min(density * 0.7, rect.w * 0.04, rect.h * 0.04);
+  const width = rect.w - inset * 2;
+  const height = rect.h - inset * 2;
+  let rows;
+  let lineHeight;
+  let fits;
+  for (const size of [3.2, 2.9, 2.6, 2.3, 2.1]) {
+    drawing.font = "600 " + size * density + "px " + printFont;
+    rows = wrapLines(drawing, paragraphs, width);
+    lineHeight = size * density * 1.18;
+    fits = rows.length * lineHeight <= height && rows.every(row => drawing.measureText(row).width <= width);
+    if (fits) break;
+  }
+  rows.slice(0, Math.floor(height / lineHeight)).forEach((row, index) =>
+    drawing.fillText(row, rect.x + inset, rect.y + inset + index * lineHeight));
+  drawing.restore();
+  return fits;
+}
+
+function drawPractice(drawing, descriptor, density, warnings) {
+  const {widthMm, heightMm, row, cohort, practice} = descriptor;
+  const layout = practiceLayout(widthMm, heightMm, practice);
+  const {margin} = layout;
+  drawing.save();
+  drawing.scale(density, density);
+  drawing.fillStyle = "#222c33";
+  drawing.textBaseline = "top";
+  drawing.font = "700 5.2px " + printFont;
+  drawing.fillText("漢字の書き直し", margin, margin, widthMm - margin * 2);
+  drawing.font = "3.35px " + printFont;
+  drawing.fillText([cohort.name, row.no == null ? "" : row.no + "番", row.name].filter(Boolean).join("　"),
+    margin, margin + 8, widthMm - margin * 2);
+  drawing.fillText("手本をなぞり、空いているマスに書きましょう。", margin, margin + 14, widthMm - margin * 2);
+  for (const item of layout.rows) {
+    const {x, y, cell, chars, copies, label} = item;
+    drawing.textAlign = "left";
+    drawing.textBaseline = "middle";
+    drawing.fillStyle = "#303b43";
+    drawing.font = "600 3.2px " + printFont;
+    drawing.fillText(label, margin, y + cell / 2, x - margin - 2);
+    for (let column = 0; column < chars.length * copies; column += 1) {
+      const left = x + column * cell;
+      drawing.strokeStyle = column % chars.length ? "#90989c" : "#505d67";
+      drawing.lineWidth = 0.24;
+      drawing.strokeRect(left, y, cell, cell);
+      drawing.strokeStyle = "#aeb5bc";
+      drawing.lineWidth = 0.16;
+      drawing.setLineDash([0.45, 0.55]);
+      drawing.beginPath();
+      drawing.moveTo(left + cell / 2, y);
+      drawing.lineTo(left + cell / 2, y + cell);
+      drawing.moveTo(left, y + cell / 2);
+      drawing.lineTo(left + cell, y + cell / 2);
+      drawing.stroke();
+      drawing.setLineDash([]);
+      if (column < chars.length) {
+        drawing.fillStyle = "#a9afb5";
+        drawing.font = cell * 0.72 + "px " + practiceFont;
+        drawing.textAlign = "center";
+        drawing.fillText(chars[column], left + cell / 2, y + cell / 2);
+      }
+    }
+  }
+  drawing.restore();
+  if (layout.overflow) warnings.push("漢字練習が裏面に収まりません。掲載する語句を減らしてください。");
+}
+
+function selectedRegion(template, kind, id) {
+  const regions = (template.regions ?? []).filter(region => region.kind === kind);
+  return id ? regions.find(region => region.id === id) : regions[0];
+}
+
+export async function renderReturnPage(ctx, session, descriptor, options = {}) {
+  const {widthMm, heightMm, row, cohort, pages} = descriptor;
+  const density = Math.min(8, 3600 / Math.max(widthMm, heightMm));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(widthMm * density));
+  canvas.height = Math.max(1, Math.round(heightMm * density));
+  const drawing = canvas.getContext("2d", {alpha: false});
+  drawing.fillStyle = "#fff";
+  drawing.fillRect(0, 0, canvas.width, canvas.height);
+  const warnings = [];
+
+  if (descriptor.kind === "practice") drawPractice(drawing, descriptor, density, warnings);
+  if (descriptor.kind !== "test") return {canvas, warnings};
+
+  const template = session.template;
+  const sources = await Promise.all(pages.map(index => ctx.media.canvas(row.pages[index], {
+    maxEdge: Math.max(canvas.width, canvas.height),
+  })));
+  const placements = pagePlacements(canvas.width, canvas.height, sources);
+  const model = options.model && selectedRegion(template, "model", options.modelRegionId);
+  const stats = (options.correctRate || options.averages) && selectedRegion(template, "stats", options.statsRegionId);
+  const marked = new Set(Object.values(row.grades ?? {}).map(grade => grade?.mark).filter(mark => resultMarks.has(mark)));
+  const images = Object.fromEntries(await Promise.all([...marked].map(async mark => [mark, await loadMark(mark)])));
+
+  for (const [sourceIndex, source] of sources.entries()) {
+    const pageIndex = pages[sourceIndex];
+    const placement = placements[sourceIndex];
+    drawing.save();
+    clipTo(drawing, placement);
+    drawing.drawImage(source, placement.x, placement.y, placement.w, placement.h);
+    const regions = (template.regions ?? []).filter(region => Number(region.page ?? 0) === pageIndex);
+    for (const region of regions) {
+      const rect = rectOnCanvas(placement, region);
+      if (!hasArea(rect)) continue;
+      if (region.kind === "answer") {
+        const grade = row.grades?.[region.id];
+        if (resultMarks.has(grade?.mark)) drawMark(drawing, grade.mark, images[grade.mark], rect, density);
+        if (grade?.notes?.length) drawNotes(drawing, placement, grade.notes, density);
+      } else if (region.kind === "score") {
+        drawScore(drawing, rect, scoreForRegion(template, row, region).points, density);
+      } else if (region === model) {
+        const lines = modelAnswerLines(template, options.modelQuestionIds);
+        if (lines.length && !drawRegionLines(drawing, rect, ["模範解答", ...lines], density, "#253c50")) {
+          warnings.push("模範解答が印字欄に収まりません。設問を減らすか、印字欄を変更してください。");
+        }
+      } else if (region === stats) {
+        const statistics = options.statisticsFor?.(cohort, stats) ?? returnStatistics(session, cohort, options.statsScope, stats);
+        const lines = statisticsLines(template, region, statistics, options);
+        if (!drawRegionLines(drawing, rect, lines, density, "#253c50")) {
+          warnings.push("統計が印字欄に収まりません。印字項目・用紙サイズ・印字欄を調整してください。");
+        }
+      }
+    }
+    drawing.restore();
+    source.width = 1;
+    source.height = 1;
+  }
+  return {canvas, warnings};
+}
+
+function fileSafeName(name) {
+  return String(name || "テスト").replace(/[<>:"/\\|?*\u0000-\u001f]/gu, " ").trim() || "テスト";
+}
+
+async function jpegFrom(canvas) {
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.94));
+  if (!blob) throw new Error("答案ページをPDFに変換できませんでした。");
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function returnPageLabel(page) {
+  if (page.kind === "practice") return "漢字練習・裏面";
+  if (page.kind === "blank") return "白紙";
+  if (page.pages.length === 2) return page.pages.map(index => index + 1).join("・") + "ページ（2 in 1）";
+  return "原本 " + (page.pages[0] + 1) + "ページ";
+}
+
+function groupLabel(cohort, row) {
+  return [cohort.name, row.no == null ? "" : row.no + "番", row.name].filter(Boolean).join("　");
+}
+
+function numberLabel(value) {
+  return String(Number(value.toFixed(1)));
+}
+
+function snapshotOptions(options, session) {
+  const stats = new Map();
+  const captured = {
+    ...options,
+    studentKeys: new Set(options.studentKeys),
+    modelQuestionIds: new Set(options.modelQuestionIds),
+    excludedPracticeByStudent: new Map([...options.excludedPracticeByStudent].map(([key, ids]) => [key, new Set(ids)])),
+  };
+  captured.statisticsFor = (cohort, region) => {
+    const key = captured.statsScope === "grade"
+      ? String(cohort.grade || session.grade || cohort.classId)
+      : cohort.classId;
+    if (!stats.has(key)) stats.set(key, returnStatistics(session, cohort, captured.statsScope, region));
+    return stats.get(key);
+  };
+  return captured;
+}
+
+export function renderIndividual(ctx, sessionId) {
+  const {root, state, el, sidebar} = ctx;
+  const session = state.sessions.find(item => item.id === sessionId);
+  const action = (label, onclick, attrs = {}) => el("button", {type: "button", onclick, ...attrs}, label);
+  const field = (label, input) => el("label", {class: "field"}, el("span", {}, label), input);
+  const backToList = action("個票出力の一覧へ", () => ctx.go("individual"));
+  const header = el("header", {class: "page-heading"},
+    el("div", {}, el("h1", {}, "個票出力"), session ? el("p", {}, session.name) : null),
+    sidebar ? null : backToList);
+  if (sidebar) sidebar.replaceChildren(backToList);
+  root.append(header);
+  if (!session) {
+    root.append(el("p", {class: "notice", role: "status"}, "採点データが見つかりません。"));
+    return;
+  }
+
+  const {template} = session;
+  const eligible = completeStudents(session);
+  if (!eligible.length) {
+    root.append(el("section", {class: "panel stack"},
+      el("h2", {}, "採点済みの答案がありません"),
+      el("p", {class: "muted"}, "答案の確認と全設問の採点が完了した児童を選択できます。")));
+    return;
+  }
+
+  const modelQuestions = questionRegions(template).filter(question => String(question.answer ?? "").trim());
+  const modelRegions = (template.regions ?? []).filter(region => region.kind === "model");
+  const statsRegions = (template.regions ?? []).filter(region => region.kind === "stats");
+  const classes = (session.cohorts ?? []).filter(cohort => eligible.some(student => student.cohort === cohort));
+  const options = {
+    layout: "duplex", paper: "original", orientation: "original", statsScope: "class",
+    studentKeys: new Set(eligible.map(student => student.key)),
+    modelQuestionIds: new Set(modelQuestions.map(question => question.id)),
+    excludedPracticeByStudent: new Map(),
+  };
+  let plan = [];
+  let viewIndex = 0;
+  let viewRevision = 0;
+  let busy = false;
+
+  const studentList = el("div", {class: "return-checklist"});
+  const modelList = el("div", {class: "return-checklist"},
+    modelQuestions.map(question => checkChoice(
+      (question.label || "設問") + "　" + question.answer, true,
+      checked => {
+        if (checked) options.modelQuestionIds.add(question.id);
+        else options.modelQuestionIds.delete(question.id);
+        refresh(Number(modelRegions.find(region => region.id === options.modelRegionId)?.page ?? modelRegions[0]?.page ?? 0));
+      })));
+  const notice = el("p", {class: "notice", role: "status", hidden: true});
+  const progress = el("p", {class: "muted", role: "status", hidden: true});
+  const info = el("p", {class: "muted", role: "status"});
+  const frame = el("div", {class: "return-stage"});
+  const back = action("前へ", () => move(viewIndex - 1), {"aria-label": "前のページ"});
+  const next = action("次へ", () => move(viewIndex + 1), {"aria-label": "次のページ"});
+  const pageSelect = el("select", {"aria-label": "プレビューするページ", onchange: event => move(Number(event.target.value))});
+  const practiceChoices = el("details", {class: "return-practice-choices", hidden: true},
+    el("summary", {}, "この児童の練習に載せる語句"));
+  const practiceList = el("div", {class: "return-checklist"});
+  practiceChoices.append(practiceList);
+  const downloadButton = action("返却用PDFを保存", exportPdf, {class: "primary"});
+  const classChoice = selectControl([["", "すべてのクラス"], ...classes.map(cohort => [cohort.classId, cohort.name])],
+    value => {
+      options.classId = value;
+      renderStudents();
+      refresh();
+    });
+  const layoutChoice = selectControl([["duplex", "両面・原本の順番"], ["two-up", "2 in 1・片面"]], value => {
+    options.layout = value;
+    refresh();
+  });
+  const duplexPair = checkChoice("奇数ページの末尾に白紙を入れて児童ごとに表裏をそろえる", false, value => {
+    options.pairDuplex = value;
+    refresh();
+  });
+  const partialChoice = checkChoice("△の設問も練習に含める", false, value => {
+    options.includePartial = value;
+    refresh(null, true);
+  });
+  const modelChoice = modelRegions.length && modelQuestions.length
+    ? regionChoice(modelRegions, value => {
+      options.modelRegionId = value;
+      refresh(Number(modelRegions.find(region => region.id === value)?.page ?? 0));
+    })
+    : null;
+  const statsChoice = statsRegions.length
+    ? regionChoice(statsRegions, value => {
+      options.statsRegionId = value;
+      refresh(Number(statsRegions.find(region => region.id === value)?.page ?? 0));
+    })
+    : null;
+  const statsScope = selectControl([["class", "クラス"], ["grade", "同じ実施回の同学年"]], value => {
+    options.statsScope = value;
+    refresh(Number(statsRegions.find(region => region.id === options.statsRegionId)?.page ?? statsRegions[0]?.page ?? 0));
+  });
+  const optionsForm = el("aside", {class: "panel return-settings"},
+    el("section", {class: "return-setting"},
+      el("h2", {}, "返却する児童"),
+      classes.length > 1 ? field("クラス", classChoice) : null,
+      el("div", {class: "toolbar"}, action("すべて選択", () => changeAll(true)), action("すべて解除", () => changeAll(false))),
+      studentList),
+    el("section", {class: "return-setting"},
+      el("h2", {}, "用紙と面付け"),
+      field("用紙サイズ", selectControl([["original", "原本と同じ"], ...Object.keys(paperSizes).map(size => [size, size])], value => {
+        options.paper = value;
+        refresh();
+      })),
+      field("用紙の向き", selectControl([["original", "原本と同じ"], ["portrait", "縦"], ["landscape", "横"]], value => {
+        options.orientation = value;
+        refresh();
+      })),
+      template.pages.length > 1 ? field("答案の配置", layoutChoice) : null,
+      template.pages.length > 2 ? duplexPair : null),
+    el("section", {class: "return-setting"},
+      el("h2", {}, "答案への印字"),
+      modelChoice ? checkChoice("模範解答を載せる", false, value => {
+        options.model = value;
+        refresh(value ? Number(modelRegions.find(region => region.id === options.modelRegionId)?.page ?? modelRegions[0].page ?? 0) : null);
+      }) : null,
+      modelChoice ? el("div", {class: "return-setting-details", dataset: {returnModel: ""}},
+        field("模範解答の印字欄", modelChoice),
+        el("details", {}, el("summary", {}, "掲載する設問"), modelList)) : null,
+      statsChoice ? checkChoice("設問別正答率を載せる", false, value => {
+        options.correctRate = value;
+        refresh(value ? Number(statsRegions.find(region => region.id === options.statsRegionId)?.page ?? statsRegions[0].page ?? 0) : null);
+      }) : null,
+      statsChoice ? checkChoice("観点別平均点を載せる", false, value => {
+        options.averages = value;
+        refresh(value ? Number(statsRegions.find(region => region.id === options.statsRegionId)?.page ?? statsRegions[0].page ?? 0) : null);
+      }) : null,
+      statsChoice ? el("div", {class: "return-setting-details", dataset: {returnStats: ""}},
+        field("統計の範囲", statsScope), field("統計の印字欄", statsChoice)) : null,
+      !modelChoice && !statsChoice ? el("p", {class: "muted"}, "この原本には、模範解答や統計を印字できる欄がありません。") : null),
+    template.pages.length <= 2 ? el("section", {class: "return-setting"},
+      el("h2", {}, "個別の漢字練習"),
+      checkChoice("漢字練習を裏面に付ける", false, value => {
+        options.practice = value;
+        refresh(null, value);
+      }),
+      partialChoice) : null);
+  const preview = el("section", {class: "panel return-preview"},
+    el("div", {class: "return-preview-heading"}, el("h2", {}, "返却用PDFプレビュー"), sidebar ? null : downloadButton),
+    el("div", {class: "return-page-nav toolbar"}, back, pageSelect, next),
+    info, practiceChoices, notice, progress, frame);
+  if (sidebar) {
+    sidebar.append(downloadButton, optionsForm);
+    root.append(preview);
+  } else {
+    root.append(el("div", {class: "return-workspace"}, optionsForm, preview));
+  }
+  const modelDetails = optionsForm.querySelector("[data-return-model]");
+  const statsDetails = optionsForm.querySelector("[data-return-stats]");
+
+  function checkChoice(name, checked, change) {
+    return el("label", {class: "return-choice"},
+      el("input", {type: "checkbox", checked, onchange: event => change(event.target.checked)}),
+      el("span", {}, name));
+  }
+
+  function selectControl(choices, change) {
+    return el("select", {onchange: event => change(event.target.value)},
+      choices.map(([value, label]) => el("option", {value}, label)));
+  }
+
+  function regionChoice(regions, change) {
+    return selectControl(regions.map((region, index) => [
+      region.id, "原本 " + (Number(region.page ?? 0) + 1) + "ページ　" + (region.label || "印字欄 " + (index + 1)),
+    ]), change);
+  }
+
+  function displayedStudents() {
+    return eligible.filter(student => !options.classId || student.cohort.classId === options.classId);
+  }
+
+  function renderStudents() {
+    studentList.replaceChildren(...displayedStudents().map(({row, cohort, key}) => checkChoice(
+      options.classId ? groupLabel({}, row) : groupLabel(cohort, row),
+      options.studentKeys.has(key), checked => {
+        if (checked) options.studentKeys.add(key);
+        else options.studentKeys.delete(key);
+        refresh();
+      })));
+  }
+
+  function changeAll(value) {
+    for (const {key} of displayedStudents()) {
+      if (value) options.studentKeys.add(key);
+      else options.studentKeys.delete(key);
+    }
+    renderStudents();
+    refresh();
+  }
+
+  function refresh(sourcePage = null, showPractice = false) {
+    const previous = plan[viewIndex];
+    plan = makeReturnPlan(session, options);
+    const samePage = plan.findIndex(page => page.key === previous?.key
+      && page.side === previous.side && page.kind === previous.kind);
+    if (samePage !== -1) viewIndex = samePage;
+    const sameStudent = plan.find(page => page.key === previous?.key) ?? plan[0];
+    if (sameStudent && (sourcePage != null || showPractice)) {
+      const target = plan.findIndex(page => page.key === sameStudent.key
+        && (showPractice ? page.side === 2 : page.pages.includes(sourcePage)));
+      if (target !== -1) viewIndex = target;
+    }
+    viewIndex = Math.max(0, Math.min(viewIndex, plan.length - 1));
+    layoutChoice.disabled = Boolean(options.practice);
+    duplexPair.hidden = options.layout === "two-up";
+    partialChoice.hidden = !options.practice;
+    if (modelDetails) modelDetails.hidden = !options.model;
+    if (statsDetails) statsDetails.hidden = !options.correctRate && !options.averages;
+    pageSelect.replaceChildren(...plan.map((page, index) =>
+      el("option", {value: index}, (index + 1) + "　" + groupLabel(page.cohort, page.row) + "・" + returnPageLabel(page))));
+    void renderPreview();
+  }
+
+  function move(index) {
+    viewIndex = Math.max(0, Math.min(index, plan.length - 1));
+    void renderPreview();
+  }
+
+  function renderPracticeOptions(page) {
+    const terms = options.practice && page
+      ? practiceItems(template, page.row, {includePartial: options.includePartial}) : [];
+    practiceChoices.hidden = !terms.length;
+    if (!terms.length) return;
+    const excluded = options.excludedPracticeByStudent.get(page.key) ?? new Set();
+    practiceList.replaceChildren(...terms.map(item => checkChoice(item.label + "　" + item.text, !excluded.has(item.id), checked => {
+      if (checked) excluded.delete(item.id);
+      else excluded.add(item.id);
+      options.excludedPracticeByStudent.set(page.key, excluded);
+      refresh(null, true);
+    })));
+  }
+
+  function paintNotice(messages) {
+    notice.hidden = !messages.length;
+    notice.textContent = messages.join(" ");
+  }
+
+  async function renderPreview() {
+    const revision = ++viewRevision;
+    const page = plan[viewIndex];
+    const prior = frame.querySelector("canvas");
+    if (prior) {
+      prior.width = 1;
+      prior.height = 1;
+    }
+    pageSelect.disabled = !page;
+    pageSelect.value = String(viewIndex);
+    back.disabled = !page || viewIndex === 0;
+    next.disabled = !page || viewIndex + 1 >= plan.length;
+    downloadButton.disabled = !page || busy;
+    paintNotice([]);
+    renderPracticeOptions(page);
+    if (!page) {
+      info.textContent = "出力する児童を選択してください。";
+      frame.replaceChildren();
+      return;
+    }
+
+    const people = new Set(plan.map(item => item.key)).size;
+    info.textContent = people + "人・" + (viewIndex + 1) + " / " + plan.length + "ページ　"
+      + numberLabel(page.widthMm) + " × " + numberLabel(page.heightMm) + " mm";
+    frame.replaceChildren(el("p", {class: "muted"}, "プレビューを作成しています…"));
+    try {
+      const {canvas, warnings} = await renderReturnPage(ctx, session, page, snapshotOptions(options, session));
+      if (revision !== viewRevision || !preview.isConnected) {
+        canvas.width = 1;
+        canvas.height = 1;
+        return;
+      }
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", groupLabel(page.cohort, page.row) + "　" + returnPageLabel(page));
+      frame.replaceChildren(canvas);
+      paintNotice(warnings);
+    } catch (error) {
+      if (revision !== viewRevision || !preview.isConnected) return;
+      frame.replaceChildren();
+      paintNotice([error.message || "プレビューを作成できませんでした。"]);
+    }
+  }
+
+  async function exportPdf() {
+    if (busy || !plan.length) return;
+    const sheets = plan.slice();
+    const settings = snapshotOptions(options, session);
+    busy = true;
+    downloadButton.disabled = true;
+    progress.hidden = false;
+    const warnings = new Set();
+    try {
+      const images = [];
+      for (const [index, page] of sheets.entries()) {
+        progress.textContent = "PDFを作成中　" + (index + 1) + " / " + sheets.length + "ページ";
+        const {widthMm, heightMm} = page;
+        if (page.kind === "blank") {
+          images.push({widthMm, heightMm});
+          continue;
+        }
+        const {canvas, warnings: pageWarnings} = await renderReturnPage(ctx, session, page, settings);
+        for (const warning of pageWarnings) warnings.add(warning);
+        try {
+          const jpeg = await jpegFrom(canvas);
+          images.push({widthMm, heightMm, width: canvas.width, height: canvas.height, jpeg});
+        } finally {
+          canvas.width = 1;
+          canvas.height = 1;
+        }
+      }
+      const pdf = buildReturnPdf(images);
+      ctx.download(pdf, fileSafeName(session.name) + " 返却用.pdf", "application/pdf");
+      if (warnings.size) {
+        progress.textContent = "PDFを保存しました。 " + [...warnings].join(" ");
+      } else {
+        progress.textContent = "返却用PDFを保存しました。";
+      }
+    } catch (error) {
+      progress.textContent = "";
+      progress.hidden = true;
+      ctx.message(error.message || "返却用PDFを作成できませんでした。", true);
+    } finally {
+      busy = false;
+      downloadButton.disabled = !plan.length;
+    }
+  }
+
+  renderStudents();
+  refresh();
+}

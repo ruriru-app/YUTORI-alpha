@@ -1,0 +1,248 @@
+.alpha-import-heading p {
+  margin-top: .35rem;
+}
+
+.alpha-import-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .55rem .75rem;
+}
+
+.alpha-import-controls > .field {
+  flex: 1 1 10rem;
+  min-width: min(100%, 9rem);
+}
+
+.alpha-import-controls.alpha-import-coordinates > .field {
+  flex-basis: 4.75rem;
+  min-width: min(100%, 4.75rem);
+}
+
+.alpha-import-form {
+  border: 0;
+  padding: 0;
+}
+
+.alpha-import-file-row {
+  padding: .8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.alpha-import-file-row p:empty,
+.alpha-import p[aria-live]:empty {
+  display: none;
+}
+
+.alpha-import-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(14rem, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+
+.alpha-import-region-list {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: .9rem;
+}
+
+.alpha-import-region-choices,
+.alpha-import-row-actions,
+.alpha-import-crops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+}
+
+.alpha-import-region-choices > button {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.alpha-import-page {
+  position: relative;
+  width: min(100%, 46rem);
+  margin-inline: auto;
+  background: white;
+  box-shadow: 0 0 0 1px var(--line), var(--shadow);
+  overflow: hidden;
+}
+
+.alpha-import-page.is-editable {
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.alpha-import-page-image,
+.alpha-import-overlay,
+.alpha-import-reference {
+  position: absolute;
+  inset: 0;
+}
+
+.alpha-import-page-image canvas,
+.alpha-import-reference canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.alpha-import-overlay {
+  pointer-events: none;
+}
+
+.alpha-import-reference {
+  opacity: .43;
+}
+
+.alpha-import-box {
+  position: absolute;
+  border: 2px solid #237258;
+  background: rgb(50 159 109 / .16);
+}
+
+button.alpha-import-box {
+  pointer-events: auto;
+  padding: 0;
+  min-height: 0;
+  border-radius: 2px;
+}
+
+.alpha-import-box.is-identity {
+  border-color: #344a9b;
+  background: rgb(56 90 202 / .16);
+}
+
+.alpha-import-box.is-score {
+  border-color: #a1521c;
+  background: rgb(233 151 73 / .18);
+}
+
+.alpha-import-box.is-stats {
+  border-color: #6254a2;
+  background: rgb(116 93 198 / .16);
+}
+
+.alpha-import-box.is-model {
+  border-color: #9f4355;
+  background: rgb(188 73 101 / .16);
+}
+
+.alpha-import-box.is-selected {
+  z-index: 1;
+  outline: 2px solid #322722;
+  outline-offset: 1px;
+}
+
+.alpha-import-box.is-drawing {
+  border-style: dashed;
+}
+
+.alpha-import-check {
+  min-height: 2rem;
+  display: inline-flex;
+  align-items: center;
+  gap: .24rem;
+  white-space: nowrap;
+}
+
+.alpha-import-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+}
+
+.alpha-import-detail {
+  scroll-margin-top: 8rem;
+}
+
+.alpha-import-table {
+  min-width: 700px;
+}
+
+.alpha-import-table tbody th {
+  background: transparent;
+  white-space: nowrap;
+}
+
+.alpha-import-table td:nth-child(3) {
+  min-width: 11rem;
+}
+
+.alpha-import-page-count {
+  display: block;
+  margin-top: .25rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.alpha-import .badge.is-warning {
+  color: #78441b;
+  background-color: #ffe6c3;
+}
+
+.alpha-import .badge.is-pending,
+.alpha-import .badge.is-empty,
+.alpha-import .badge.is-absent {
+  color: #5f554b;
+  background-color: #eee8df;
+}
+
+.alpha-import-crop {
+  display: grid;
+  place-items: center;
+  min-height: 2.25rem;
+  min-width: 5rem;
+  padding: .16rem;
+  background-color: white;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.alpha-import-crop canvas {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 176px;
+  max-height: 4.35rem;
+}
+
+.alpha-import-pool {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem;
+  margin: 0;
+  padding: 0;
+  list-style-type: none;
+}
+
+.alpha-import-pool li {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  padding: .4rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+@media (max-width: 740px) {
+  .alpha-import-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+
+.alpha-import-side-controls .alpha-import-check {
+  align-items: flex-start;
+  white-space: normal;
+}
+
+.alpha-import-side-controls .alpha-import-coordinates > .field {
+  flex: 1 1 calc(50% - .4rem);
+  min-width: 0;
+}

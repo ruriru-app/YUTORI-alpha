@@ -1,0 +1,390 @@
+import * as media from './alpha-media.mjs';
+import {openStore,createBackup,restoreBackup} from './alpha-store.mjs';
+import {parseRoster,groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
+import {renderTemplate,renderNewSession,renderAssignments} from './alpha-import.mjs';
+import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
+import {renderIndividual} from './alpha-return.mjs';
+
+const workspace=document.getElementById('workspace');
+const toast=document.getElementById('site-toast');
+let toastTimer;
+let store;
+let state;
+
+function el(tag,attrs={},...children) {
+  const node=document.createElement(tag);
+  for (const child of children.flat(Infinity)) {
+    if (child!==null && child!==undefined && child!==false) node.append(child instanceof Node ? child : String(child));
+  }
+  for (const [name,value] of Object.entries(attrs || {})) {
+    if (value===null || value===undefined || value===false) continue;
+    if (name.startsWith('on') && typeof value==='function') node.addEventListener(name.slice(2).toLowerCase(),value);
+    else if (name==='class' || name==='className') node.className=value;
+    else if (name==='style' && typeof value==='object') Object.assign(node.style,value);
+    else if (name==='dataset') Object.assign(node.dataset,value);
+    else if (name==='value' || (typeof value==='boolean' && name in node)) node[name]=value;
+    else node.setAttribute(name,value===true?'':String(value));
+  }
+  return node;
+}
+
+function message(text,isError=false) {
+  toast.hidden=false;
+  toast.classList.toggle('error',Boolean(isError));
+  toast.textContent=String(text);
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(() => { toast.hidden=true; },isError?9000:3500);
+}
+
+function download(data,name,type) {
+  const url=URL.createObjectURL(new Blob([data],{type}));
+  const link=el('a',{href:url,download:name});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),10_000);
+}
+
+const button=(name,onclick,attributes={})=>el('button',{type:'button',onclick,...attributes},name);
+const field=(name,control)=>el('label',{class:'field'},el('span',{},name),control);
+const badge=text=>el('span',{class:'badge'},text);
+const fieldInput=(placeholder,value='')=>el('input',{type:'text',placeholder,value});
+const empty=(title,description)=>el('section',{class:'panel empty-state'},el('h2',{},title),el('p',{class:'muted'},description));
+const heading=(title,description,...actions)=>el('header',{class:'page-heading'},el('div',{},el('h1',{},title),
+  description?el('p',{},description):null),actions.length?el('div',{class:'toolbar'},actions):null);
+const uid=()=>crypto.randomUUID();
+
+const sortLabels=new Intl.Collator('ja',{numeric:true});
+const gradeText=grade=>/^\d+$/.test(grade)?grade+'年':grade;
+const valuesOf=values=>Array.from(new Set(values.filter(Boolean).map(String))).sort(sortLabels.compare);
+const optionsOf=(items,attributes={})=>el('select',attributes,items.map(([value,label])=>el('option',{value},label)));
+const allOptions=(values,display=value=>value,attributes={})=>optionsOf(
+  [['','すべて'],...valuesOf(values).map(value=>[value,display(value)])],attributes);
+
+function renderTemplates({root,sidebar}) {
+  root.append(heading('テスト一覧','未記入の原本PDFを登録し、解答欄と配点を設定します。',
+    button('＋ 原本PDFを登録',()=>go('template'),{class:'primary'})));
+  const grade=allOptions(state.templates.map(test=>test.grade),gradeText,{id:'test-grade-filter'});
+  const subject=allOptions(state.templates.map(test=>test.subject));
+  const order=optionsOf([['recent','登録日の新しい順'],['grade','学年順'],['subject','教科順']]);
+  const list=el('div',{class:'stack'});
+  function refresh() {
+    const tests=state.templates.toReversed().filter(test=>
+      (!grade.value || String(test.grade)===grade.value) && (!subject.value || test.subject===subject.value));
+    if (order.value==='grade' || order.value==='subject') {
+      tests.sort((a,b)=>sortLabels.compare(String(a[order.value] || ''),String(b[order.value] || '')));
+    }
+    if (!tests.length) {
+      list.replaceChildren(state.templates.length?empty('条件に合うテストがありません','絞り込み条件を変更してください。'):
+        empty('登録したテストがありません','市販テストのスキャンや、Wordから書き出した印刷用PDFを登録できます。'));
+      return;
+    }
+    const cards=tests.map(test=>{
+      const questions=questionRegions(test);
+      const points=questions.reduce((sum,q)=>sum+Number(q.points),0);
+      return el('article',{class:'card template-card'},
+        el('h2',{},test.name),
+        el('div',{class:'toolbar'},[test.subject,gradeText(test.grade),test.pages.length+'ページ',questions.length+'問',points+'点']
+          .filter(Boolean).map(badge)),
+        el('div',{class:'toolbar'},
+          button('採点を始める',()=>go('newSession',{templateId:test.id}),{class:'primary',disabled:!questions.length}),
+          button('原本の設定',()=>go('template',{id:test.id}))));
+    });
+    list.replaceChildren(el('div',{class:'grid template-grid'},cards));
+  }
+  for (const input of [grade,subject,order]) input.addEventListener('change',refresh);
+  sidebar.append(el('section',{class:'panel stack'},
+    field('学年',grade),field('教科',subject),field('並び順',order),
+    button('条件をリセット',()=>{grade.value='';subject.value='';order.value='recent';refresh();})));
+  root.append(list);
+  refresh();
+}
+
+function sessionFilters(sidebar, root, entries, {withStatus=false}={}) {
+  const year=allOptions(entries.map(({session})=>session.year),value=>value+'年度');
+  const grade=allOptions(entries.map(({session})=>session.grade),gradeText);
+  const status=withStatus?allOptions(['採点途中','採点済み']):null;
+  const noMatches=el('p',{class:'panel muted',hidden:true},'条件に合う採点データがありません。');
+  if (entries.length) root.append(noMatches);
+  if (!entries.length) {
+    for (const input of [year,grade,status].filter(Boolean)) input.disabled=true;
+  }
+  function refresh() {
+    for (const {session,card} of entries) {
+      card.hidden=Boolean(
+        (year.value && String(session.year)!==year.value) ||
+        (grade.value && String(session.grade)!==grade.value) ||
+        (status?.value && (session.finished?'採点済み':'採点途中')!==status.value));
+    }
+    noMatches.hidden=!entries.length || entries.some(({card})=>!card.hidden);
+  }
+  for (const input of [year,grade,status].filter(Boolean)) input.addEventListener('change',refresh);
+  sidebar.append(el('section',{class:'panel stack'},el('h3',{},'絞り込み'),
+    field('年度',year),field('学年',grade),status?field('採点の状態',status):null,
+    button('条件をリセット',()=>{year.value='';grade.value='';if(status) status.value='';refresh();})));
+}
+
+function renderGradingHome({root,sidebar}) {
+  root.append(heading('採点','原本を選んでクラス分の答案PDFを取り込みます。'));
+  sidebar.append(button('＋ 新しく採点を始める',()=>go('newSession'),{class:'primary',disabled:!state.templates.length}));
+  const entries=state.sessions.toReversed().map(session=>{
+    const card=el('section',{class:'panel stack'},el('div',{class:'toolbar'},el('h2',{},session.name),badge(session.finished?'採点済み':'採点中'),
+      session.year?badge(session.year+'年度'):null),
+      button('クラスを追加',()=>go('newSession',{templateId:session.template.id,sessionId:session.id})));
+    for (const group of session.cohorts) {
+      const complete=group.rows.filter(row=>studentResult(session.template,row).status==='complete').length;
+      const count=group.rows.filter(row=>!row.absent).length;
+      card.append(el('div',{class:'toolbar'},el('strong',{},group.name),badge(complete+' / '+count+'人'),
+        button('確認と修正',()=>go('assign',{sessionId:session.id,classId:group.classId})),
+        button('採点を開く',()=>go('grade',{sessionId:session.id,classId:group.classId}),{class:'primary'})));
+    }
+    return {session,card};
+  });
+  sessionFilters(sidebar,root,entries,{withStatus:true});
+  if (entries.length) root.append(...entries.map(({card})=>card));
+  else root.append(empty('採点データがありません','原本を登録すると、ここから新しく採点を始められます。'));
+}
+
+function renderIndividualHome({root,sidebar}) {
+  root.append(heading('個票出力','採点した答案を選び、返却用PDFを作成します。'));
+  const entries=state.sessions.toReversed().map(session=>({
+    session,card:el('article',{class:'card template-card'},el('h2',{},session.name),
+      el('p',{class:'muted'},session.cohorts.map(group=>group.name).join('、')),
+      el('div',{class:'toolbar'},button('返却用PDFを作成',()=>go('individual',{sessionId:session.id}),{class:'primary'}))),
+  }));
+  sessionFilters(sidebar,root,entries);
+  if (entries.length) root.append(el('div',{class:'grid template-grid'},entries.map(({card})=>card)));
+  else root.append(empty('出力できる採点データがありません','答案を採点すると、ここから個票を作成できます。'));
+}
+
+function saveBackup() {
+  try {
+    const date=new Date().toLocaleDateString('sv-SE');
+    download(createBackup(state),'YUTORI-alpha-'+date+'.yutori-alpha','application/json');
+    message('バックアップを保存しました。');
+  } catch(error) { message(error.message,true); }
+}
+
+function renderClasses(ctx,editingId) {
+  const {root,sidebar}=ctx;
+  const selected=state.classes.find(group=>group.id===editingId);
+  root.append(heading('設定','答案を出席番号順に割り当てるため、クラス名簿を登録します。'));
+  const existing=el('section',{class:'panel stack'},el('h2',{},'登録したクラス'));
+  if (!state.classes.length) existing.append(el('p',{class:'muted'},'登録したクラスがありません。'));
+  for (const group of state.classes) {
+    existing.append(el('div',{class:'toolbar'},el('strong',{},group.name),badge([group.school,group.grade+'年'].join(' ')),
+      badge(group.students.length+'人'),button('編集',()=>go('classes',{id:group.id}))));
+  }
+  if (selected) existing.append(button('＋ 新しいクラスを登録',()=>go('classes')));
+  const school=fieldInput('例　ゆとり小学校',selected?.school);
+  const grade=fieldInput('例　6',selected?.grade);
+  const name=fieldInput('例　1組',selected?.name);
+  const pasted=el('textarea',{rows:9,placeholder:'1\t山田 花\n2\t佐藤 海',value:selected?.students.map(row=>row.no+'\t'+row.name).join('\n') || ''});
+  const feedback=el('p',{class:'notice error',hidden:true,role:'alert'});
+  feedback.hidden=true;
+  const submit=el('button',{type:'submit',class:'primary'},selected?'名簿を更新':'名簿を保存');
+  const rosterFile=el('input',{type:'file',accept:'.csv,.tsv,.txt,text/plain,text/csv'});
+  rosterFile.addEventListener('change',async () => {
+    if (rosterFile.files[0]) {
+      const bytes=new Uint8Array(await rosterFile.files[0].arrayBuffer());
+      try { pasted.value=new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
+      catch { pasted.value=new TextDecoder('shift_jis').decode(bytes); }
+    }
+  });
+  const form=el('form',{class:'stack',onsubmit:async event=>{
+    event.preventDefault();
+    feedback.hidden=true;
+    submit.disabled=true;
+    try {
+      const info={name:name.value.trim(),school:school.value.trim(),grade:grade.value.trim().normalize('NFKC').replace(/年(?:生)?$/,'').trim()};
+      if (!info.name || !info.school || !info.grade) throw new Error('学校・学年・クラスを入力してください。');
+      if (state.classes.some(group=>group.id!==selected?.id &&
+        group.name===info.name && group.school===info.school && group.grade===info.grade)) {
+        throw new Error('この学校・学年・クラスの名簿はすでに登録されています。');
+      }
+      const roster=parseRoster(pasted.value);
+      if (!roster.length) throw new Error('出席番号と氏名を入力してください。');
+      const old=new Map((selected?.students || []).map(row=>[row.no,row]));
+      const revised={...info,id:selected?.id || uid(),students:roster.map(row=>({...row,
+        id:old.get(row.no)?.name===row.name?old.get(row.no).id:uid()}))};
+      const previous=state.classes;
+      state.classes=previous.some(group=>group.id===revised.id)
+        ? previous.map(group=>group.id===revised.id?revised:group) : [...previous,revised];
+      try { await ctx.save(); } catch (error) { state.classes=previous; throw error; }
+      message('クラス名簿を保存しました。');
+      go('classes');
+    } catch (error) {
+      feedback.textContent=error.message;
+      feedback.hidden=false;
+    } finally { submit.disabled=false; }
+  }},el('div',{class:'fields'},field('学校',school),field('学年',grade),field('クラス名',name)),
+  field('名簿（出席番号、氏名）',pasted),el('p',{class:'muted'},'表計算ソフトの2列を貼り付けるか、名簿ファイルを選びます。'),rosterFile,feedback,
+  el('div',{class:'toolbar'},submit));
+  const backupFile=el('input',{type:'file',accept:'.yutori-alpha,application/json',hidden:true});
+  backupFile.addEventListener('change',async () => {
+    const file=backupFile.files[0];
+    if (!file) return;
+    try {
+      const next=restoreBackup(await file.text());
+      if (!confirm('この端末のYUTORIαデータを、選んだバックアップの内容に置き換えますか？')) return;
+      await store.save(next);
+      state=next;
+      message('バックアップから復元しました。');
+      go('templates');
+    } catch(error) { message(error.message || '復元できませんでした。',true); }
+    finally { backupFile.value=''; }
+  });
+  root.append(el('section',{class:'panel stack'},el('h2',{},selected?'クラス名簿を編集':'クラス名簿を登録'),form));
+  sidebar.append(existing,
+    el('section',{class:'panel stack'},el('h2',{},'バックアップ'),el('p',{class:'muted'},'原本・答案・名簿・採点結果をまとめて保存できます。'),
+      el('div',{class:'toolbar'},button('バックアップを保存',saveBackup),
+        button('バックアップから復元',()=>backupFile.click())),backupFile));
+}
+
+function renderCsv({root,sidebar}) {
+  root.append(heading('結果出力','複数のテストを選び、成績処理用CSVを作成します。'));
+  const scopes=listScopes(state.sessions);
+  if (!scopes.length) {
+    root.append(empty('出力する結果がありません','採点を始めると、ここでテストを選べるようになります。'));
+    return;
+  }
+  const select=el('select',{},scopes.map((scope,index)=>el('option',{value:index},
+    [scope.school,scope.grade+'年',scope.year+'年度'].join(' ／ '))));
+  const choices=el('section',{class:'panel stack'});
+  const summary=el('section',{class:'panel stack'});
+  const options=el('section',{class:'panel'},field('学校・学年・年度',select));
+  sidebar.append(options,choices);
+  root.append(summary);
+  const change=() => {
+    const scope=scopes[Number(select.value)] || scopes[0];
+    const scopeKey=JSON.stringify(scope);
+    const selected=new Set();
+    const checkboxes=[];
+    const candidates=state.sessions.map(session=>[session,session.cohorts.filter(group=>JSON.stringify(groupScope(session,group))===scopeKey)])
+      .filter(([,groups])=>groups.length);
+    const showTable=()=>{
+      summary.replaceChildren(el('h2',{},'CSVプレビュー'));
+      if (!selected.size) {
+        summary.append(el('p',{class:'muted'},'出力するテストまたはクラスを選んでください。'));
+        return;
+      }
+      try {
+        const result=buildResultCsv(state.sessions,scope,selected);
+        const table=el('table',{},el('thead',{},el('tr',{},result.headers.map(value=>el('th',{scope:'col'},value)))),
+          el('tbody',{},result.rows.slice(0,12).map(row=>el('tr',{},row.map(value=>el('td',{},value))))));
+        summary.append(el('p',{class:'muted'},result.rows.length+'人、得点 '+(result.headers.length-3)+'列'),
+          el('div',{class:'table-wrap'},table),
+          el('div',{class:'toolbar'},button('CSVを保存',()=>{
+            const filename=[scope.school,scope.year+'年度',scope.grade+'年','テスト結果'].join('_')
+              .replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,100)+'.csv';
+            download(result.csv,filename,'text/csv;charset=utf-8');
+          },{class:'primary'})));
+      } catch(error) { summary.append(el('p',{class:'notice error',role:'alert'},error.message)); }
+    };
+    choices.replaceChildren(el('h2',{},'テストとクラスを選択'));
+    for (const [session,groups] of candidates) {
+      const groupBox=el('fieldset',{},el('legend',{},session.name));
+      for (const group of groups) {
+        const key=session.id+'\0'+group.classId;
+        const checkbox=el('input',{type:'checkbox',checked:true,onchange:()=>{
+          if (checkbox.checked) selected.add(key);
+          else selected.delete(key);
+          showTable();
+        }});
+        checkboxes.push([key,checkbox]);
+        selected.add(key);
+        groupBox.append(el('label',{class:'toolbar'},checkbox,group.name+'（'+group.rows.length+'人）'));
+      }
+      choices.append(groupBox);
+    }
+    const setAll=checked=>{
+      selected.clear();
+      for (const [key,input] of checkboxes) { input.checked=checked;if (checked) selected.add(key); }
+      showTable();
+    };
+    choices.insertBefore(el('div',{class:'toolbar'},button('すべて選択',()=>setAll(true)),button('選択を解除',()=>setAll(false))),choices.children[1]);
+    showTable();
+  };
+  select.addEventListener('change',change);
+  change();
+}
+
+const views={
+  templates:renderTemplates,
+  template:(ctx,args)=>renderTemplate(ctx,args.id),
+  grading:renderGradingHome,
+  newSession:(ctx,args)=>renderNewSession(ctx,args.templateId,args.sessionId),
+  assign:(ctx,args)=>renderAssignments(ctx,args.sessionId,args.classId),
+  grade:(ctx,args)=>renderGrade(ctx,args.sessionId,args.classId),
+  individual:(ctx,args)=>args.sessionId?renderIndividual(ctx,args.sessionId):renderIndividualHome(ctx),
+  csv:renderCsv,
+  classes:(ctx,args)=>renderClasses(ctx,args.id),
+};
+const navSection={template:'templates',newSession:'grading',assign:'grading',grade:'grading'};
+
+const sideTitles={
+  templates:'絞り込み・並べ替え',template:'原本の設定',grading:'採点メニュー',newSession:'採点の準備',
+  assign:'確認と修正',grade:'採点の操作',individual:'個票出力メニュー',csv:'出力の設定',classes:'設定メニュー',
+};
+let sidebarCollapsed=false;
+
+function makeWorkspace(view) {
+  const sidebar=el('div',{class:'workspace-sidebar-body stack',id:'workspace-sidebar-controls'});
+  const label=sideTitles[view] || sideTitles.templates;
+  const toggle=button('‹',()=>{sidebarCollapsed=!sidebarCollapsed;update();},
+    {class:'workspace-sidebar-toggle','aria-controls':sidebar.id});
+  const aside=el('aside',{class:'workspace-sidebar','aria-label':label},
+    el('div',{class:'workspace-sidebar-heading'},el('h2',{},label),toggle),sidebar);
+  const root=el('div',{class:'screen workspace-main','data-view':view});
+  const frame=el('div',{class:'workspace-layout'},aside,root);
+  function update() {
+    frame.classList.toggle('is-sidebar-collapsed',sidebarCollapsed);
+    sidebar.hidden=sidebarCollapsed;
+    toggle.textContent=sidebarCollapsed?'›':'‹';
+    const label=sidebarCollapsed?'メニューを開く':'メニューを折りたたむ';
+    toggle.setAttribute('aria-expanded',String(!sidebarCollapsed));
+    toggle.setAttribute('aria-label',label);
+    toggle.title=label;
+  }
+  update();
+  return {frame,root,sidebar};
+}
+
+function go(view,args={}) {
+  const render=views[view] || renderTemplates;
+  const {frame,root,sidebar}=makeWorkspace(view);
+  workspace.replaceChildren(frame);
+  for (const item of document.querySelectorAll('.main-nav [data-route]')) {
+    if (item.dataset.route===(navSection[view]||view)) item.setAttribute('aria-current','page');
+    else item.removeAttribute('aria-current');
+  }
+  const ctx={root,sidebar,get state(){ return state; },el,uid,media,go,message,
+    save:()=>store.save(state),download};
+  const handle=error=>{
+    if (root.isConnected) root.replaceChildren(empty('画面を開けませんでした',error.message || 'ページを再読み込みしてください。'));
+    console.error(error);
+  };
+  try { Promise.resolve(render(ctx,args)).catch(handle); }
+  catch(error) { handle(error); }
+  window.scrollTo(0,0);
+}
+
+globalThis.yutoriAlphaReady=(async()=>{
+  if (location.protocol==='file:') {
+    workspace.replaceChildren(empty('YUTORIαを開く','フォルダ内の「YUTORI-alpha.cmd」からアプリを起動してください。'));
+    return;
+  }
+  try {
+    store=await openStore();
+    state=store.state;
+    document.querySelectorAll('[data-route]').forEach(button=>button.addEventListener('click',()=>go(button.dataset.route)));
+    const backupButton=document.querySelector('[data-action="backup"]');
+    backupButton.addEventListener('click',saveBackup);
+    backupButton.disabled=false;
+    go('templates');
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(error=>console.warn(error));
+  } catch(error) {
+    workspace.replaceChildren(empty('端末内の保存を開けませんでした',error.message || 'このブラウザで端末内の保存を許可してください。'));
+  }
+})();
+window.addEventListener('unhandledrejection', event => message(event.reason?.message || '操作を完了できませんでした。',true));

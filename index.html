@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#8bb7e8">
+  <meta name="description" content="紙のテストのPDFを登録し、問題ごとに採点するYUTORIα。">
+  <title>YUTORIα</title>
+  <link rel="icon" href="assets/yutori-alpha-symbol.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/yutori-alpha-symbol-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="alpha.css">
+  <link rel="stylesheet" href="alpha-import.css">
+  <link rel="stylesheet" href="alpha-return.css">
+  <script defer src="assets/pdfjs/pdf.min.js"></script>
+  <script type="module" src="alpha-app.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">本文へ移動</a>
+  <header class="topbar">
+    <button type="button" class="brand" data-route="templates" aria-label="YUTORIα テスト一覧">
+      <img class="brand-logo" src="assets/yutori-alpha-logo.svg" alt="" width="4500" height="860">
+    </button>
+    <nav class="main-nav" aria-label="メインメニュー">
+      <button type="button" data-route="templates">テスト一覧</button>
+      <button type="button" data-route="grading">採点</button>
+      <button type="button" data-route="individual">個票出力</button>
+      <button type="button" data-route="csv">結果出力</button>
+    </nav>
+    <div class="header-tools" role="group" aria-label="アプリ操作">
+      <button class="header-tool home" type="button" data-route="templates" aria-label="ホーム" title="テスト一覧へ"><img src="assets/yutori-app-icon.svg" alt=""></button>
+      <button class="header-tool backup" type="button" data-action="backup" aria-label="バックアップ保存" title="バックアップを保存"><img src="assets/backup.svg" alt=""></button>
+      <button class="header-tool settings" type="button" data-route="classes" aria-label="各種設定" title="設定へ"><img src="assets/settings.svg" alt=""></button>
+    </div>
+  </header>
+  <main id="workspace" tabindex="-1"><p class="panel">読み込み中…</p></main>
+  <script>if(location.protocol==="file:")document.getElementById("workspace").textContent="フォルダ内の「YUTORI-alpha.cmd」を開いてください。";</script>
+  <div class="site-toast" id="site-toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

@@ -1,0 +1,1235 @@
+const regionKinds = [
+  ['answer', '採点する解答欄'],
+  ['identity', 'クラス・番号・名前'],
+  ['score', '得点欄'],
+  ['stats', '統計の印字欄'],
+  ['model', '模範解答の印字欄'],
+];
+
+const paperSizes = [
+  ['A3', 297, 420], ['A4', 210, 297], ['A5', 148, 210],
+  ['B4', 257, 364], ['B5', 182, 257], ['Letter', 216, 279],
+];
+
+const rosterCollator = new Intl.Collator('ja', { numeric: true });
+
+const hasPaper = (pages) => pages.some(Boolean);
+const emptyPaper = (pageCount) => Array(pageCount).fill(null);
+const clamp = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value));
+const normalizeRotation = (degrees) => ((degrees % 360) + 360) % 360;
+const hasGradeContent = (grade) => ['ok', 'ng', 'partial'].includes(grade?.mark)
+  || (Array.isArray(grade?.notes) && grade.notes.length > 0);
+const hasGrades = (row) => Object.values(row.grades ?? {}).some(hasGradeContent);
+const pageCountFor = (cohort) => cohort.pageCount ?? cohort.rows[0]?.pages.length ?? cohort.unassigned[0]?.length ?? 1;
+
+export function groupScanPages(scans, pageCount) {
+  if (!Number.isSafeInteger(pageCount) || pageCount < 1) throw new RangeError('ページ数は1以上で指定してください。');
+
+  const groups = [];
+  for (let start = 0; start < scans.length; start += pageCount) {
+    groups.push(Array.from({ length: pageCount }, (_, offset) => scans[start + offset] ?? null));
+  }
+  return groups;
+}
+
+export function createCohort(schoolClass, papers, pageCount) {
+  const students = [...schoolClass.students].sort((a, b) => rosterCollator.compare(String(a.no), String(b.no)));
+  return {
+    classId: schoolClass.id,
+    school: schoolClass.school,
+    name: schoolClass.name,
+    grade: schoolClass.grade,
+    pageCount,
+    rows: students.map((student, index) => ({
+      studentId: student.id, no: student.no, name: student.name, absent: false,
+      confirmed: false, pages: papers[index] ?? emptyPaper(pageCount), grades: {},
+    })),
+    unassigned: papers.slice(students.length),
+  };
+}
+
+export function createSession(id, template, context, cohorts, createdAt = new Date().toISOString()) {
+  return {
+    id,
+    name: template.name,
+    template: structuredClone(template),
+    year: context.year,
+    term: context.term,
+    subject: context.subject,
+    grade: context.grade,
+    cohorts,
+    partial: {},
+    createdAt,
+  };
+}
+
+function poolPaper(cohort, index) {
+  const pages = cohort.unassigned[index];
+  return pages ? { pages, grades: cohort.unassignedGrades?.[index] ?? {} } : null;
+}
+
+function writePool(cohort, papers) {
+  cohort.unassigned = papers.map(({ pages }) => pages);
+  cohort.unassignedGrades = papers.map(({ grades }) => grades);
+}
+
+function currentPool(cohort) {
+  return cohort.unassigned.map((_, index) => poolPaper(cohort, index));
+}
+
+export function setRowAbsence(cohort, index, absent) {
+  const row = cohort.rows[index];
+  if (!row || row.absent === absent || hasGrades(row)) return false;
+
+  const available = cohort.rows.slice(index).filter((candidate) =>
+    candidate === row || (!candidate.absent && !candidate.confirmed && !hasGrades(candidate)));
+  const papers = available.filter((candidate) => hasPaper(candidate.pages))
+    .map(({ pages, grades }) => ({ pages, grades })).concat(currentPool(cohort));
+
+  row.absent = absent;
+  row.confirmed = false;
+  for (const candidate of available) {
+    const paper = candidate.absent ? null : papers.shift();
+    candidate.pages = paper?.pages ?? emptyPaper(pageCountFor(cohort));
+    candidate.grades = paper?.grades ?? {};
+  }
+  writePool(cohort, papers);
+  return true;
+}
+
+export function reassignPaper(cohort, from, to) {
+  const sourceRow = cohort.rows[from.row];
+  const targetRow = cohort.rows[to.row];
+  const source = sourceRow ? { pages: sourceRow.pages, grades: sourceRow.grades } : poolPaper(cohort, from.pool);
+  if (!source || !hasPaper(source.pages) || sourceRow?.absent || targetRow?.absent || (sourceRow && sourceRow === targetRow)) return false;
+  if (to.pool != null || (to.row != null && !targetRow) || (!targetRow && !sourceRow)) return false;
+
+  const papers = currentPool(cohort);
+  if (sourceRow) {
+    sourceRow.pages = targetRow?.pages ?? emptyPaper(pageCountFor(cohort));
+    sourceRow.grades = targetRow?.grades ?? {};
+    sourceRow.confirmed = false;
+  }
+  if (targetRow) {
+    const previous = { pages: targetRow.pages, grades: targetRow.grades };
+    targetRow.pages = source.pages;
+    targetRow.grades = source.grades;
+    targetRow.confirmed = false;
+    if (!sourceRow) papers.splice(from.pool, 1, ...(hasPaper(previous.pages) ? [previous] : []));
+  } else {
+    papers.push(source);
+  }
+
+  writePool(cohort, papers);
+  return true;
+}
+
+export function applyPageCorrection(record, slot, after, regions, reprojectPoint) {
+  const before = record.pages[slot];
+  if (!before) return false;
+
+  for (const { id, kind, page } of regions) {
+    const grade = record.grades?.[id];
+    if (kind !== 'answer' || page !== slot || !grade?.notes?.length) continue;
+    const notes = grade.notes.map((note) => {
+      const start = reprojectPoint(before, after, note.x, note.y);
+      if (note.kind !== 'line') return { ...note, ...start };
+      const end = reprojectPoint(before, after, note.x2, note.y2);
+      return { ...note, ...start, x2: end.x, y2: end.y };
+    });
+    record.grades[id] = { ...grade, notes };
+  }
+  record.pages[slot] = after;
+  return true;
+}
+
+function readAssignment(cohort, location) {
+  if (location.row != null) return cohort.rows[location.row];
+  if (location.pool != null) return poolPaper(cohort, location.pool);
+  return { pages: emptyPaper(pageCountFor(cohort)), grades: {} };
+}
+
+function clearPageGrades(record, slot, regions) {
+  for (const region of regions) {
+    if (region.kind === 'answer' && region.page === slot && record.grades) delete record.grades[region.id];
+  }
+  if ('confirmed' in record) record.confirmed = false;
+}
+
+export function exchangeScanPages(cohort, from, to, regions) {
+  if (from.row == null && from.pool == null) return false;
+  const source = readAssignment(cohort, from);
+  const target = readAssignment(cohort, to);
+  const count = pageCountFor(cohort);
+  const samePaper = from.row === to.row && from.pool === to.pool;
+  const validSlot = (slot) => Number.isInteger(slot) && slot >= 0 && slot < count;
+  if (!source || !target || source.absent || target.absent || !validSlot(from.slot) || !validSlot(to.slot)) return false;
+  if (samePaper && from.slot === to.slot) return false;
+
+  const first = source.pages[from.slot] ?? null;
+  const second = target.pages[to.slot] ?? null;
+  if (!first && !second) return false;
+
+  source.pages[from.slot] = second;
+  target.pages[to.slot] = first;
+  clearPageGrades(source, from.slot, regions);
+  clearPageGrades(target, to.slot, regions);
+
+  const papers = currentPool(cohort).filter((paper) => hasPaper(paper.pages));
+  if (to.row == null && to.pool == null && hasPaper(target.pages)) papers.push(target);
+  writePool(cohort, papers);
+  return true;
+}
+
+export function moveTemplatePage(template, from, to) {
+  if (from === to || !template.pages[from] || !template.pages[to]) return false;
+  const originalOrder = [...template.pages];
+  const [page] = template.pages.splice(from, 1);
+  template.pages.splice(to, 0, page);
+  for (const region of template.regions) {
+    region.page = template.pages.indexOf(originalOrder[region.page]);
+    if (Number.isInteger(region.scope)) region.scope = template.pages.indexOf(originalOrder[region.scope]);
+  }
+  return true;
+}
+
+export function moveAnswerRegion(regions, id, direction) {
+  if (![-1, 1].includes(direction)) return false;
+  const answerIndexes = regions.flatMap((region, index) => region.kind === 'answer' ? [index] : []);
+  const current = answerIndexes.findIndex((index) => regions[index].id === id);
+  const neighbour = answerIndexes[current + direction];
+  if (current === -1 || neighbour == null) return false;
+  const index = answerIndexes[current];
+  [regions[index], regions[neighbour]] = [regions[neighbour], regions[index]];
+  return true;
+}
+
+export function rotateTemplatePage(template, pageIndex, degrees) {
+  const page = template.pages[pageIndex];
+  if (!page || ![90, -90].includes(degrees)) return false;
+  page.rotation = normalizeRotation((page.rotation ?? 0) + degrees);
+  for (const region of template.regions.filter(({ page }) => page === pageIndex)) {
+    const { x, y, w, h } = region;
+    region.x = degrees > 0 ? clamp(1 - y - h) : y;
+    region.y = degrees < 0 ? clamp(1 - x - w) : x;
+    region.w = h;
+    region.h = w;
+  }
+  return true;
+}
+
+export function rectBetween(first, second) {
+  const x = clamp(Math.min(first.x, second.x));
+  const y = clamp(Math.min(first.y, second.y));
+  return {
+    x, y,
+    w: clamp(Math.max(first.x, second.x)) - x,
+    h: clamp(Math.max(first.y, second.y)) - y,
+  };
+}
+
+const termOptions = ['1学期', '2学期', '3学期', '前期', '後期'];
+const regionLabel = (region) => region.label || regionKinds.find(([kind]) => kind === region.kind)?.[1] || '範囲';
+const formatMm = (number) => Number(Number(number).toFixed(1));
+const withPreview = (ctx, page, options, host, label) => {
+  ctx.media.canvas(page, options).then((image) => {
+    image.setAttribute('role', 'img');
+    image.setAttribute('aria-label', label);
+    host.replaceChildren(image);
+  }).catch(() => { host.textContent = '画像を表示できませんでした。'; });
+};
+
+function action(ctx, label, handler, className = '') {
+  const button = ctx.el('button', { type: 'button', class: className }, label);
+  button.addEventListener('click', handler);
+  return button;
+}
+
+function input(ctx, label, value, onInput, attrs = {}, event = attrs.type === 'file' ? 'change' : 'input') {
+  const control = ctx.el('input', attrs);
+  if (attrs.type !== 'file') control.value = value ?? '';
+  control.addEventListener(event, () => onInput(control));
+  return ctx.el('label', { class: 'field' }, ctx.el('span', {}, label), control);
+}
+
+function select(ctx, label, items, value, onChange, attrs = {}) {
+  const control = ctx.el('select', attrs, ...items.map(([key, text]) => ctx.el('option', { value: String(key) }, text)));
+  control.value = String(value ?? '');
+  control.addEventListener('change', () => onChange(control.value));
+  return ctx.el('label', { class: 'field' }, ctx.el('span', {}, label), control);
+}
+
+function checkbox(ctx, text, checked, onChange) {
+  const control = ctx.el('input', { type: 'checkbox' });
+  control.checked = Boolean(checked);
+  control.addEventListener('change', () => onChange(control.checked));
+  return ctx.el('label', { class: 'alpha-import-check' }, control, text);
+}
+
+function heading(ctx, title, subtitle) {
+  return ctx.el('div', { class: 'alpha-import-heading' }, ctx.el('h1', {}, title),
+    subtitle && ctx.el('p', { class: 'muted' }, subtitle));
+}
+
+function mount(ctx) {
+  const view = ctx.el('section', { class: 'stack alpha-import' });
+  ctx.root.replaceChildren(view);
+  return view;
+}
+
+function setBoxPosition(element, { x, y, w, h }) {
+  Object.assign(element.style, {
+    left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%`,
+  });
+}
+
+function drawEmphasis(ctx, layer, regions, selectedId, onSelect) {
+  layer.replaceChildren(...regions.map((region) => {
+    const style = `alpha-import-box is-${region.kind}${selectedId === region.id ? ' is-selected' : ''}`;
+    const box = onSelect
+      ? action(ctx, '', () => onSelect(region.id), style)
+      : ctx.el('span', { class: style });
+    box.setAttribute('aria-label', regionLabel(region));
+    box.setAttribute('title', regionLabel(region));
+    setBoxPosition(box, region);
+    return box;
+  }));
+}
+
+function pagePreview(ctx, page, label, extraClass = '', dimensions = ctx.media.pageSize(page)) {
+  const media = ctx.el('div', { class: 'alpha-import-page-image' });
+  const layer = ctx.el('div', { class: 'alpha-import-overlay' });
+  const stage = ctx.el('div', { class: `alpha-import-page ${extraClass}` }, media, layer);
+  stage.style.aspectRatio = `${dimensions.width} / ${dimensions.height}`;
+  withPreview(ctx, page, { maxEdge: 1200 }, media, label);
+  return { stage, layer, media };
+}
+
+function pointerPosition(event, stage) {
+  const rect = stage.getBoundingClientRect();
+  return { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
+}
+
+function attachBoxDrawing(ctx, stage, layer, onDraw) {
+  let pointer;
+  let first;
+  let rubberBand;
+  stage.addEventListener('pointerdown', (event) => {
+    if (pointer != null || event.button !== 0 || event.target.closest('button')) return;
+    event.preventDefault();
+    pointer = event.pointerId;
+    first = pointerPosition(event, stage);
+    rubberBand = ctx.el('span', { class: 'alpha-import-box is-drawing' });
+    setBoxPosition(rubberBand, rectBetween(first, first));
+    layer.append(rubberBand);
+    stage.setPointerCapture(pointer);
+  });
+  stage.addEventListener('pointermove', (event) => {
+    if (event.pointerId === pointer) setBoxPosition(rubberBand, rectBetween(first, pointerPosition(event, stage)));
+  });
+  function finish(event, canceled = false) {
+    if (event.pointerId !== pointer) return;
+    rubberBand.remove();
+    pointer = null;
+    if (canceled) return;
+    const rectangle = rectBetween(first, pointerPosition(event, stage));
+    if (rectangle.w >= 0.004 && rectangle.h >= 0.004) onDraw(rectangle);
+  }
+  stage.addEventListener('pointerup', finish);
+  stage.addEventListener('pointercancel', (event) => finish(event, true));
+}
+
+function updatePaperSize(page, width, height) {
+  if (Math.round((page.rotation ?? 0) / 90) % 2 !== 0) [width, height] = [height, width];
+  page.mmWidth = width;
+  page.mmHeight = height;
+}
+
+function printSizeFields(ctx, page, repaint) {
+  const { mmWidth, mmHeight } = ctx.media.pageSize(page);
+  const width = mmWidth ?? page.mmWidth ?? 210;
+  const height = mmHeight ?? page.mmHeight ?? 297;
+  const landscape = width > height;
+  const smallest = Math.min(width, height);
+  const largest = Math.max(width, height);
+  const preset = paperSizes.find(([, short, long]) => Math.abs(short - smallest) < 1 && Math.abs(long - largest) < 1);
+
+  return ctx.el('div', { class: 'alpha-import-controls' },
+    select(ctx, '用紙サイズ', [['', '任意'], ...paperSizes.map(([id]) => [id, id])], preset?.[0] ?? '',
+      (name) => {
+        const size = paperSizes.find(([key]) => key === name);
+        if (!size) return;
+        const [, short, long] = size;
+        updatePaperSize(page, landscape ? long : short, landscape ? short : long);
+        repaint();
+      }),
+    input(ctx, '幅（mm）', formatMm(width), (control) => {
+      if (control.valueAsNumber > 0) {
+        const size = ctx.media.pageSize(page);
+        updatePaperSize(page, control.valueAsNumber, size.mmHeight ?? height);
+      }
+    }, { type: 'number', min: 1, max: 2000, step: 'any' }),
+    input(ctx, '高さ（mm）', formatMm(height), (control) => {
+      if (control.valueAsNumber > 0) {
+        const size = ctx.media.pageSize(page);
+        updatePaperSize(page, size.mmWidth ?? width, control.valueAsNumber);
+      }
+    }, { type: 'number', min: 1, max: 2000, step: 'any' }));
+}
+
+function removeTemplatePage(template, pageIndex) {
+  template.pages.splice(pageIndex, 1);
+  template.regions = template.regions.filter((region) => region.page !== pageIndex);
+  for (const region of template.regions) {
+    if (region.page > pageIndex) region.page -= 1;
+    if (region.scope === pageIndex) region.scope = '';
+    if (Number.isInteger(region.scope) && region.scope > pageIndex) region.scope -= 1;
+  }
+}
+
+function criterionError(template) {
+  const criteria = new Set((template.criteria ?? []).filter(Boolean));
+  if (!criteria.size) return '';
+  const question = template.regions.find((region) => region.kind === 'answer' && !criteria.has(region.criterion));
+  return question ? `${question.label ? `「${question.label}」` : '解答欄'}の観点を選択してください。` : '';
+}
+
+function editRegion(ctx, draft, region, repaint, refreshBox) {
+  const criterionChoices = (label, allLabel) => select(ctx, label,
+    [['', allLabel], ...draft.criteria.filter(Boolean).map((criterion) => [criterion, criterion])],
+    region.criterion, (criterion) => { region.criterion = criterion; }, { 'data-alpha-criterion': region.id });
+  const fields = [
+    select(ctx, '範囲の種類', regionKinds, region.kind, (kind) => {
+      region.kind = kind;
+      repaint();
+    }),
+    input(ctx, '表示名', region.label, (control) => {
+      region.label = control.value;
+      refreshBox();
+    }),
+  ];
+  if (region.kind === 'answer') {
+    const answers = draft.regions.filter((item) => item.kind === 'answer');
+    const order = answers.indexOf(region);
+    const moveQuestion = (label, direction) => action(ctx, label, () => {
+      if (moveAnswerRegion(draft.regions, region.id, direction)) repaint();
+    });
+    const up = moveQuestion('採点順を前へ', -1);
+    const down = moveQuestion('採点順を後ろへ', 1);
+    up.disabled = order === 0;
+    down.disabled = order === answers.length - 1;
+    fields.push(
+      ctx.el('div', { class: 'toolbar' }, ctx.el('span', { class: 'muted' }, `採点順 ${order + 1} / ${answers.length}`), up, down),
+      input(ctx, '模範解答', region.answer, (control) => { region.answer = control.value; }),
+      input(ctx, '配点', region.points, (control) => {
+        if (control.valueAsNumber >= 0) region.points = control.valueAsNumber;
+      }, { type: 'number', min: 0, step: 'any' }),
+      criterionChoices('観点', '未設定'),
+      checkbox(ctx, '間違えたとき個別練習課題に使う', region.practice, (checked) => { region.practice = checked; }),
+      input(ctx, '個別練習課題の語句', region.practiceText, (control) => { region.practiceText = control.value; },
+        { type: 'text', placeholder: '未入力の場合は模範解答' }));
+  }
+  if (region.kind === 'score' || region.kind === 'stats') {
+    fields.push(
+      criterionChoices('集計する観点', '全観点'),
+      select(ctx, '集計するページ', [['', '全ページ'], ...draft.pages.map((_, index) => [index, `${index + 1}ページ目`])],
+        region.scope, (scope) => { region.scope = scope === '' ? '' : Number(scope); }));
+  }
+  const coordinates = [['x', '左'], ['y', '上'], ['w', '幅'], ['h', '高さ']].map(([key, label]) =>
+    input(ctx, `${label}（%）`, Number((region[key] * 100).toFixed(2)), (control) => {
+      if (!Number.isFinite(control.valueAsNumber)) return;
+      const limits = { x: [0, 1 - region.w], y: [0, 1 - region.h], w: [.004, 1 - region.x], h: [.004, 1 - region.y] };
+      region[key] = clamp(control.valueAsNumber / 100, ...limits[key]);
+      refreshBox();
+    }, { type: 'number', min: 0, max: 100, step: 'any' }));
+
+  return ctx.el('div', { class: 'stack' },
+    ctx.el('h3', {}, '選択した範囲'),
+    ...fields,
+    ctx.el('div', { class: 'alpha-import-controls alpha-import-coordinates' }, ...coordinates),
+    action(ctx, 'この範囲を削除', () => {
+      draft.regions = draft.regions.filter((other) => other.id !== region.id);
+      repaint();
+    }, 'danger'));
+}
+
+export function renderTemplate(ctx, id) {
+  const current = ctx.state.templates.find((template) => template.id === id);
+  const draft = current ? structuredClone(current) : {
+    id: ctx.uid(), name: '', subject: '', grade: '', criteria: [], pages: [], regions: [],
+  };
+  let pageIndex = 0;
+  let selectedId = '';
+  let drawingKind = 'answer';
+  let busy = false;
+  const view = mount(ctx);
+
+  function refreshCriteria() {
+    for (const control of (ctx.sidebar ?? view).querySelectorAll?.('select[data-alpha-criterion]') ?? []) {
+      const region = draft.regions.find(({ id }) => id === control.getAttribute('data-alpha-criterion'));
+      control.replaceChildren(control.options[0], ...draft.criteria.filter(Boolean).map((criterion) =>
+        ctx.el('option', { value: criterion }, criterion)));
+      control.value = region?.criterion ?? '';
+    }
+  }
+
+  function paint() {
+    const originalPanel = ctx.el('section', { class: 'panel stack' });
+    const uploads = input(ctx, '原本PDF', '', async (control) => {
+      const file = control.files?.[0];
+      if (!file || busy) return;
+      busy = true;
+      control.disabled = true;
+      try {
+        const pages = await ctx.media.readPdf(file, (done, total) => {
+          progress.textContent = `${file.name} を読み込み中（${done}/${total}ページ）`;
+        });
+        if (!view.isConnected) return;
+        if (!pages.length) throw new Error('原本PDFにページがありません。');
+        pageIndex = draft.pages.length;
+        draft.pages.push(...pages);
+        selectedId = '';
+      } catch (error) {
+        ctx.message(error.message || '原本PDFを読み込めませんでした。', true);
+      } finally {
+        busy = false;
+        if (view.isConnected) paint();
+      }
+    }, { type: 'file', accept: '.pdf,application/pdf' });
+    const progress = ctx.el('p', { class: 'muted', 'aria-live': 'polite' },
+      draft.pages.length ? `${draft.pages.length}ページ登録済み` : '採点や返却に使用する元の用紙を読み込みます。');
+    originalPanel.append(ctx.el('h2', {}, '原本PDFを登録'), uploads, progress);
+
+    const criteria = ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, '観点'));
+    draft.criteria.forEach((criterion, index) => {
+      let previous = criterion;
+      criteria.append(ctx.el('div', { class: 'alpha-import-controls' },
+        input(ctx, `観点 ${index + 1}`, criterion, (control) => {
+          const next = control.value.trim();
+          if (previous) {
+            draft.regions.filter((region) => region.criterion === previous).forEach((region) => { region.criterion = next; });
+          }
+          draft.criteria[index] = next;
+          previous = next;
+          refreshCriteria();
+        }, {}, 'change'),
+        action(ctx, '削除', () => {
+          const removed = draft.criteria[index];
+          draft.criteria.splice(index, 1);
+          if (!draft.criteria.includes(removed)) {
+            draft.regions.filter((region) => region.criterion === removed).forEach((region) => { region.criterion = ''; });
+          }
+          paint();
+        })));
+    });
+    criteria.append(action(ctx, '観点を追加', () => {
+      draft.criteria.push('');
+      paint();
+    }));
+
+    const save = action(ctx, '原本を保存', async () => {
+      if (busy) return;
+      draft.name = draft.name.trim();
+      draft.subject = draft.subject.trim();
+      draft.grade = draft.grade.trim();
+      draft.criteria = [...new Set(draft.criteria.filter(Boolean))];
+      if (!draft.name || !draft.pages.length) {
+        ctx.message('テスト名を入力し、原本PDFを登録してください。', true);
+        return;
+      }
+      const issue = criterionError(draft);
+      if (issue) {
+        ctx.message(issue, true);
+        return;
+      }
+      busy = true;
+      save.disabled = true;
+      const previous = ctx.state.templates;
+      ctx.state.templates = current ? previous.map((template) => template.id === id ? draft : template) : [...previous, draft];
+      try {
+        await ctx.save();
+        ctx.message('原本を保存しました。');
+        ctx.go('templates');
+      } catch (error) {
+        ctx.state.templates = previous;
+        ctx.message(error.message || '原本を保存できませんでした。', true);
+      } finally {
+        busy = false;
+        save.disabled = false;
+      }
+    }, 'primary');
+    const metadata = ctx.el('div', { class: 'panel alpha-import-controls' },
+      input(ctx, 'テスト名', draft.name, (control) => { draft.name = control.value; }, { type: 'text', required: '' }),
+      input(ctx, '教科', draft.subject, (control) => { draft.subject = control.value; }),
+      input(ctx, '学年', draft.grade, (control) => { draft.grade = control.value; }));
+
+    const title = heading(ctx, current ? '原本を編集' : '新しい原本');
+    const navigation = ctx.el('div', { class: 'toolbar' }, action(ctx, '原本一覧に戻る', () => ctx.go('templates')), save);
+    const pagePanel = draft.pages.length ? templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, {
+      repaint: paint,
+      setPage(index) { pageIndex = index; selectedId = ''; paint(); },
+      setKind(kind) { drawingKind = kind; },
+      setRegion(regionId) { selectedId = regionId; paint(); },
+    }) : null;
+    if (ctx.sidebar) {
+      ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation),
+        ...(pagePanel ? [pagePanel.controls] : []), metadata, originalPanel, criteria);
+      view.replaceChildren(title, pagePanel?.content ?? ctx.el('section', { class: 'panel' },
+        ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。')));
+    } else {
+      view.replaceChildren(title, navigation, metadata, originalPanel, criteria, ...(pagePanel ? [pagePanel.content] : []));
+    }
+  }
+
+  paint();
+}
+
+function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, changes) {
+  const page = draft.pages[pageIndex];
+  const { stage, layer } = pagePreview(ctx, page, `原本 ${pageIndex + 1}ページ目`, 'is-editable');
+  const regions = draft.regions.filter((region) => region.page === pageIndex);
+  const region = regions.find(({ id }) => id === selectedId);
+  const selectRegion = (id) => changes.setRegion(id);
+  const refreshBox = () => drawEmphasis(ctx, layer, regions, selectedId, selectRegion);
+  refreshBox();
+
+  let nextKind = drawingKind;
+  const addRegion = (rectangle) => {
+    const kind = nextKind;
+    const id = ctx.uid();
+    const answerCount = draft.regions.filter((item) => item.kind === 'answer').length;
+    draft.regions.push({
+      id, page: pageIndex, kind, ...rectangle, label: kind === 'answer' ? String(answerCount + 1) : '',
+      answer: '', points: 1, criterion: '', scope: '', practice: true,
+    });
+    changes.setRegion(id);
+  };
+  attachBoxDrawing(ctx, stage, layer, addRegion);
+
+  const rotate = (degrees) => {
+    rotateTemplatePage(draft, pageIndex, degrees);
+    changes.repaint();
+  };
+  const dimensions = ctx.media.pageSize(page);
+  const orientation = dimensions.width > dimensions.height ? 'landscape' : 'portrait';
+  const previous = action(ctx, '前へ移動', () => {
+    if (moveTemplatePage(draft, pageIndex, pageIndex - 1)) changes.setPage(pageIndex - 1);
+  });
+  const next = action(ctx, '後ろへ移動', () => {
+    if (moveTemplatePage(draft, pageIndex, pageIndex + 1)) changes.setPage(pageIndex + 1);
+  });
+  previous.disabled = pageIndex === 0;
+  next.disabled = pageIndex === draft.pages.length - 1;
+
+  const pageControls = ctx.el('div', { class: 'alpha-import-controls' },
+      select(ctx, '編集中のページ', draft.pages.map((_, index) => [index, `${index + 1} / ${draft.pages.length}`]),
+        pageIndex, (index) => changes.setPage(Number(index))),
+      select(ctx, '用紙の向き', [['portrait', '縦'], ['landscape', '横']], orientation, (value) => {
+        if (value !== orientation) rotate(90);
+      }),
+      previous, next,
+      action(ctx, '90°回転', () => rotate(90)),
+      action(ctx, 'ページを削除', () => {
+        if (regions.length && !globalThis.confirm('このページと登録した範囲を削除しますか。')) return;
+        removeTemplatePage(draft, pageIndex);
+        changes.setPage(Math.max(0, Math.min(pageIndex, draft.pages.length - 1)));
+      }, 'danger'));
+  const paperSize = printSizeFields(ctx, page, changes.repaint);
+  const regionKind = select(ctx, '追加する範囲', regionKinds, nextKind, (kind) => {
+    nextKind = kind;
+    changes.setKind(kind);
+  });
+  const instructions = ctx.el('p', { class: 'muted' }, '用紙上をドラッグして範囲を追加します。');
+  const regionList = ctx.el('div', { class: 'stack alpha-import-region-list' },
+    ctx.el('h3', {}, '登録した範囲'),
+    regions.length ? ctx.el('div', { class: 'alpha-import-region-choices' }, ...regions.map((item) =>
+      action(ctx, `${regionLabel(item)} · ${regionKinds.find(([kind]) => kind === item.kind)?.[1] ?? '範囲'}`,
+        () => selectRegion(item.id), item.id === selectedId ? 'primary' : ''))) : ctx.el('p', { class: 'muted' }, 'このページの範囲は未登録です。'),
+    action(ctx, '位置を入力して追加', () => addRegion({ x: .1, y: .1, w: .25, h: .08 })),
+    region && editRegion(ctx, draft, region, changes.repaint, refreshBox));
+  if (ctx.sidebar) {
+    return {
+      controls: ctx.el('section', { class: 'panel stack alpha-import-side-controls' }, ctx.el('h2', {}, 'ページと範囲'),
+        pageControls, regionKind, regionList, paperSize),
+      content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, `原本 ${pageIndex + 1} / ${draft.pages.length} ページ`),
+        instructions, stage),
+    };
+  }
+  return { content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, 'ページと範囲'),
+    pageControls, paperSize, ctx.el('div', { class: 'alpha-import-editor' },
+      ctx.el('div', { class: 'stack' }, regionKind, instructions, stage), regionList)) };
+}
+
+function japaneseYear(date = new Date()) {
+  return String(date.getFullYear() - (date.getMonth() < 3 ? 1 : 0));
+}
+
+function gradeKey(value) {
+  return String(value ?? '').normalize('NFKC').trim().replace(/年(生)?$/, '').trim();
+}
+
+function classLabel(item) {
+  const grade = gradeKey(item.grade);
+  return [item.school, /^\d+$/.test(grade) ? grade + '年' : item.grade, item.name].filter(Boolean).join(' / ');
+}
+
+function fileList(control) {
+  return Array.from(control.files ?? []);
+}
+
+function showImportError(ctx, error, fallback) {
+  ctx.message(error.message || fallback, true);
+}
+
+export function renderNewSession(ctx, templateId, existingSessionId) {
+  const existing = ctx.state.sessions.find((session) => session.id === existingSessionId);
+  const templates = ctx.state.templates.filter((template) => template.pages.length);
+  const template = existing?.template ?? templates.find(({ id }) => id === templateId) ?? templates[0];
+  const view = mount(ctx);
+  if (!template) {
+    const register = action(ctx, '原本PDFを登録', () => ctx.go('template', { id: null }), 'primary');
+    view.append(heading(ctx, '答案PDFを読み込む'),
+      ctx.el('p', { class: 'notice' }, '採点に使用する原本PDFを登録してください。'));
+    if (ctx.sidebar) ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel stack' }, register));
+    else view.append(register);
+    return;
+  }
+
+  const used = new Set(existing?.cohorts.map(({ classId }) => classId) ?? []);
+  const firstCohort = existing?.cohorts[0];
+  const available = ctx.state.classes.filter((item) =>
+    item.students.length > 0
+      && !used.has(item.id)
+      && (!gradeKey(existing?.grade || template.grade) || gradeKey(item.grade) === gradeKey(existing?.grade || template.grade))
+      && (!firstCohort || item.school === firstCohort.school));
+  const fileRows = [{ classId: available[0]?.id ?? '', files: [] }];
+  let year = existing?.year ?? japaneseYear();
+  let term = existing?.term ?? termOptions[0];
+  let busy = false;
+
+  function paint() {
+    const progress = ctx.el('p', { class: 'muted', 'aria-live': 'polite' });
+    const firstClass = available.find(({ id }) => id === fileRows[0]?.classId);
+    const compatible = firstClass
+      ? available.filter((item) => item.school === firstClass.school && gradeKey(item.grade) === gradeKey(firstClass.grade))
+      : available;
+    const back = action(ctx, '採点一覧に戻る', () => ctx.go('grading'));
+    const save = action(ctx, '答案PDFを読み込む', async () => {
+      if (busy) return;
+      if (!year.trim() || fileRows.some(({ classId, files }) => !classId || !files.length)) {
+        ctx.message('年度と、各クラスの答案PDFを指定してください。', true);
+        return;
+      }
+      const issue = existing ? '' : criterionError(template);
+      if (issue) {
+        ctx.message(issue, true);
+        return;
+      }
+      const importRows = fileRows.map(({ classId, files }) => ({ schoolClass: available.find(({ id }) => id === classId), files }));
+      const context = { year: year.trim(), term, subject: template.subject, grade: firstClass?.grade || template.grade };
+      const originalCohorts = existing?.cohorts;
+      const previousFinished = existing?.finished;
+      const originalSessions = ctx.state.sessions;
+      const cohorts = [];
+      busy = true;
+      form.disabled = true;
+      settings.disabled = true;
+      save.disabled = true;
+      try {
+        for (const { schoolClass, files } of importRows) {
+          const papers = [];
+          for (const file of files) {
+            const pages = await ctx.media.readPdf(file, (done, total) => {
+              progress.textContent = `${schoolClass.name} / ${file.name}（${done}/${total}ページ）`;
+            });
+            if (!view.isConnected) return;
+            if (!pages.length) throw new Error(`${file.name} に読み込めるページがありません。`);
+            const scans = pages.map((page, index) => ({ ...page, sourceFile: file.name, sourcePage: index + 1 }));
+            papers.push(...groupScanPages(scans, template.pages.length));
+          }
+          cohorts.push(createCohort(schoolClass, papers, template.pages.length));
+        }
+        const session = existing ?? createSession(ctx.uid(), template, context, cohorts);
+        if (existing) {
+          existing.cohorts = [...existing.cohorts, ...cohorts];
+          if (previousFinished) existing.finished = false;
+        } else ctx.state.sessions = [...originalSessions, session];
+
+        await ctx.save();
+        ctx.message('答案PDFを読み込みました。');
+        ctx.go('assign', { sessionId: session.id, classId: cohorts[0].classId });
+      } catch (error) {
+        if (existing) {
+          existing.cohorts = originalCohorts;
+          if (previousFinished) existing.finished = previousFinished;
+        } else ctx.state.sessions = originalSessions;
+        showImportError(ctx, error, '答案PDFを読み込めませんでした。');
+      } finally {
+        busy = false;
+        form.disabled = false;
+        settings.disabled = false;
+        save.disabled = !available.length;
+        progress.textContent = '';
+      }
+    }, 'primary');
+    save.disabled = !available.length;
+    const form = ctx.el('fieldset', { class: 'alpha-import-form stack' });
+    const settings = ctx.sidebar ? ctx.el('fieldset', { class: 'alpha-import-form stack' }) : form;
+    if (!existing && templates.length > 1) {
+      settings.append(select(ctx, '原本', templates.map(({ id, name }) => [id, name]),
+        template.id, (id) => ctx.go('newSession', { templateId: id })));
+    }
+    if (!existing) {
+      settings.append(ctx.el('div', { class: 'alpha-import-controls' },
+        input(ctx, '年度', year, (control) => { year = control.value; }, { type: 'text', required: '' }),
+        select(ctx, '学期', termOptions.map((value) => [value, value]), term, (value) => { term = value; })));
+    }
+
+    fileRows.forEach((record, index) => {
+      const byOtherRows = new Set(fileRows.filter((item) => item !== record).map((item) => item.classId));
+      const choices = (index === 0 ? available : compatible).filter((item) => !byOtherRows.has(item.id));
+      const description = ctx.el('p', { class: 'muted' }, record.files.map((file) => file.name).join(' / '));
+      if (!choices.length) return;
+      form.append(ctx.el('div', { class: 'alpha-import-file-row stack' },
+        ctx.el('div', { class: 'alpha-import-controls' },
+          select(ctx, 'クラス', choices.map((item) => [item.id, classLabel(item)]), record.classId, (id) => {
+            const previous = available.find((item) => item.id === record.classId);
+            const nextClass = available.find((item) => item.id === id);
+            record.classId = id;
+            record.files = [];
+            if (!index && (previous.school !== nextClass.school || gradeKey(previous.grade) !== gradeKey(nextClass.grade))) {
+              fileRows.splice(1);
+            }
+            paint();
+          }),
+          input(ctx, 'クラスの答案PDF', '', (control) => {
+            record.files = fileList(control);
+            description.textContent = record.files.map((file) => file.name).join(' / ');
+          }, { type: 'file', accept: '.pdf,application/pdf', multiple: '' }),
+          index > 0 && action(ctx, 'このクラスを外す', () => { fileRows.splice(index, 1); paint(); })),
+        description));
+    });
+
+    const addable = compatible.find(({ id }) => !fileRows.some(({ classId }) => classId === id));
+    if (addable) settings.append(action(ctx, 'クラスを追加', () => {
+      fileRows.push({ classId: addable.id, files: [] });
+      paint();
+    }));
+
+    const title = heading(ctx, existing ? 'クラスの答案を追加' : '答案PDFを読み込む',
+      `${template.name} · 1人 ${template.pages.length} ページ`);
+    const navigation = ctx.el('div', { class: 'toolbar' }, back, save);
+    const uploads = ctx.el('section', { class: 'panel stack' },
+      available.length ? ctx.el('p', { class: 'muted' }, 'クラス別に、出席番号順の答案PDFを選びます。') :
+        ctx.el('p', { class: 'notice' }, '取り込みに使える名簿がありません。クラス・学年・名簿を確認してください。'),
+      form, progress);
+    if (ctx.sidebar) {
+      ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel stack' }, navigation, settings));
+      view.replaceChildren(title, uploads);
+    } else {
+      view.replaceChildren(title, navigation, uploads);
+    }
+  }
+
+  paint();
+}
+
+
+function rosterName(row) {
+  return [row.no, row.name].filter((value) => value !== '' && value != null).join(' ');
+}
+
+function rowState(row) {
+  if (row.absent) return ['欠席', 'is-absent'];
+  const count = row.pages.filter(Boolean).length;
+  if (!count) return ['答案なし', 'is-empty'];
+  if (count < row.pages.length) return [row.confirmed ? '確定・ページ不足' : 'ページ不足', 'is-warning'];
+  return row.confirmed ? ['確定', 'is-confirmed'] : ['未確認', 'is-pending'];
+}
+
+function duplicateScanImages(cohort) {
+  const seen = new Set();
+  const repeats = new Set();
+  for (const pages of [...cohort.rows.map((row) => row.pages), ...cohort.unassigned]) {
+    for (const page of pages) {
+      const image = page?.dataUrl;
+      if (typeof image !== 'string' || !image) continue;
+      if (seen.has(image)) repeats.add(image);
+      else seen.add(image);
+    }
+  }
+  return repeats;
+}
+
+function identityPreview(ctx, template, row, observe) {
+  const regions = template.regions.filter(({ kind }) => kind === 'identity');
+  const available = regions.filter(({ page }) => row.pages[page]);
+  if (!available.length) {
+    return ctx.el('span', { class: 'muted' }, !hasPaper(row.pages) ? '—' : regions.length ? '該当ページなし' : '記名欄未設定');
+  }
+  return ctx.el('div', { class: 'alpha-import-crops' }, ...available.map((region) => {
+    const title = region.label || 'クラス・番号・名前';
+    const crop = ctx.el('div', { class: 'alpha-import-crop' });
+    const load = () => ctx.media.crop(row.pages[region.page], region, { maxEdge: 320 }).then((image) => {
+      image.setAttribute('role', 'img');
+      image.setAttribute('aria-label', title);
+      crop.replaceChildren(image);
+    }).catch(() => { crop.textContent = '画像を表示できませんでした。'; });
+    observe(crop, load);
+    return ctx.el('div', {}, ctx.el('span', { class: 'muted' }, title), crop);
+  }));
+}
+
+function snapshotCohort(cohort) {
+  return {
+    rows: cohort.rows.map((row) => ({ ...row, pages: [...row.pages], grades: { ...row.grades } })),
+    unassigned: cohort.unassigned.map((pages) => [...pages]),
+    unassignedGrades: cohort.unassignedGrades?.map((grades) => ({ ...grades })),
+  };
+}
+
+function assignmentLocation(key) {
+  if (key === 'new') return {};
+  const [kind, index] = key.split(':');
+  return kind === 'row' ? { row: Number(index) } : { pool: Number(index) };
+}
+
+function sourceDescription(page) {
+  return [page.sourceFile, page.sourcePage ? `PDFの${page.sourcePage}ページ目` : ''].filter(Boolean).join(' / ');
+}
+
+function paperEditor(ctx, session, cohort, location, actions, sidebar = null) {
+  const record = readAssignment(cohort, location);
+  if (!record) return null;
+  const paperTitle = location.row != null ? rosterName(record) : `未割り当て ${location.pool + 1}`;
+  const detail = ctx.el('section', { class: 'panel stack alpha-import-detail', tabindex: '-1' });
+  const content = ctx.el('div', { class: 'stack' });
+  const pageControls = ctx.el('div', { class: 'toolbar' });
+  const pageOptions = sidebar ? ctx.el('div', { class: 'stack' }) : null;
+  const operations = sidebar ?? detail;
+  const rowTargets = cohort.rows.flatMap((row, index) => row.absent ? [] : [[`row:${index}`, rosterName(row)]]);
+  let slot = location.slot ?? 0;
+  let showOriginal = false;
+
+  const titleBar = ctx.el('div', { class: 'alpha-import-titlebar' }, ctx.el('h2', {}, paperTitle),
+    action(ctx, '閉じる', actions.close));
+  detail.append(titleBar);
+
+  const moveTargets = rowTargets.filter(([key]) => key !== `row:${location.row}`);
+  if (moveTargets.length && hasPaper(record.pages)) {
+    let destination = moveTargets[0][0];
+    operations.append(ctx.el('div', { class: 'alpha-import-controls' },
+      select(ctx, '答案一式の移動先', moveTargets, destination, (value) => { destination = value; }),
+      action(ctx, '移動・入れ替え', () => actions.commit(() =>
+        reassignPaper(cohort, location, assignmentLocation(destination)), { close: true })),
+      location.row != null && hasPaper(record.pages) && action(ctx, '割り当てを外す', () => actions.commit(() =>
+        reassignPaper(cohort, location, {}), { close: true }))));
+  } else if (location.row != null && hasPaper(record.pages)) {
+    operations.append(action(ctx, '割り当てを外す', () => actions.commit(() => reassignPaper(cohort, location, {}), { close: true })));
+  }
+  if (location.pool != null) {
+    operations.append(action(ctx, '取り込みから除外', () => {
+      if (!globalThis.confirm('この答案一式を今回の取り込みから除外しますか。')) return;
+      return actions.commit(() => {
+        const papers = currentPool(cohort);
+        papers.splice(location.pool, 1);
+        writePool(cohort, papers);
+        return true;
+      }, { close: true });
+    }, 'danger'));
+  }
+
+  if (sidebar) {
+    sidebar.append(pageControls, pageOptions);
+    detail.append(content);
+  } else {
+    detail.append(pageControls, content);
+  }
+
+  function selectPage(index) {
+    slot = index;
+    location.slot = index;
+    pageControls.replaceChildren(...session.template.pages.map((_, pageIndex) => action(ctx,
+      `${pageIndex + 1}ページ${record.pages[pageIndex] ? '' : '（不足）'}`,
+      () => selectPage(pageIndex), pageIndex === slot ? 'primary' : '')));
+    const page = record.pages[slot];
+    const original = session.template.pages[slot];
+    const destinationTargets = [
+      ...rowTargets,
+      ...cohort.unassigned.map((_, index) => [`pool:${index}`, `未割り当て ${index + 1}`]),
+      ['new', '新たに未割り当てに置く'],
+    ];
+    const other = destinationTargets.find(([key]) => key !== `row:${location.row}` && key !== `pool:${location.pool}`);
+    let destination = other?.[0] ?? 'new';
+    let targetSlot = slot;
+    const exchange = ctx.el('div', { class: 'alpha-import-controls' },
+      select(ctx, 'ページの移動先', destinationTargets, destination, (value) => { destination = value; }),
+      select(ctx, '移動先のページ欄', session.template.pages.map((_, index) => [index, `${index + 1}ページ目`]),
+        targetSlot, (value) => { targetSlot = Number(value); }),
+      action(ctx, 'ページを移動・交換', () => {
+        const target = { ...assignmentLocation(destination), slot: targetSlot };
+        const peer = readAssignment(cohort, target);
+        const affected = (entry, index) => session.template.regions.some((region) =>
+          region.kind === 'answer' && region.page === index && hasGradeContent(entry?.grades?.[region.id]));
+        if ((affected(record, slot) || affected(peer, targetSlot))
+          && !globalThis.confirm('交換するページについて採点済みの設問があれば、その採点を取り消します。続けますか。')) return;
+        return actions.commit(() => exchangeScanPages(cohort, { ...location, slot }, target, session.template.regions), { close: true });
+      }));
+    if (!page) {
+      const missing = ctx.el('p', { class: 'notice' }, `${slot + 1}ページ目の答案がありません。`);
+      if (pageOptions) {
+        pageOptions.replaceChildren(exchange);
+        content.replaceChildren(missing);
+      } else {
+        content.replaceChildren(missing, exchange);
+      }
+      return;
+    }
+
+    const draft = { ...page };
+    const pageRegions = session.template.regions.filter((region) => region.page === slot);
+    function saveCorrection(corrected) {
+      const orientationChanged = normalizeRotation(Number(corrected.rotation) || 0) !== normalizeRotation(Number(page.rotation) || 0);
+      const graded = pageRegions.some((region) => region.kind === 'answer' && hasGradeContent(record.grades?.[region.id]));
+      if (orientationChanged && graded
+        && !globalThis.confirm('採点済みのページを回転します。変更後に採点と注釈の位置を確認してください。続けますか。')) return;
+      return actions.commit(() =>
+        applyPageCorrection(record, slot, corrected, pageRegions, ctx.media.reprojectPoint), { invalidate: false });
+    }
+    const preview = ctx.el('div', { class: 'alpha-import-adjustment-preview' });
+    let frameScheduled = false;
+    function paintPreview() {
+      const { stage, layer } = pagePreview(ctx, draft, `補正後の答案 ${slot + 1}ページ目`, 'is-alignment',
+        ctx.media.pageSize(original));
+      if (showOriginal) {
+        const reference = ctx.el('div', { class: 'alpha-import-reference' });
+        withPreview(ctx, original, { maxEdge: 1200 }, reference, '重ね合わせた原本');
+        layer.append(reference);
+      }
+      const regionLayer = ctx.el('div', { class: 'alpha-import-overlay' });
+      layer.append(regionLayer);
+      drawEmphasis(ctx, regionLayer, pageRegions);
+      preview.replaceChildren(stage);
+    }
+    function schedulePreview() {
+      if (frameScheduled) return;
+      frameScheduled = true;
+      const frame = globalThis.requestAnimationFrame ?? ((callback) => setTimeout(callback, 16));
+      frame(() => {
+        frameScheduled = false;
+        if (preview.isConnected) paintPreview();
+      });
+    }
+
+    function adjustmentInput(key, label, min, max, step, scale) {
+      return input(ctx, label, Number(((draft[key] ?? 0) * scale).toFixed(2)), (control) => {
+        if (!Number.isFinite(control.valueAsNumber)) return;
+        draft[key] = clamp(control.valueAsNumber, min, max) / scale;
+        schedulePreview();
+      }, { type: 'number', min, max, step });
+    }
+    const adjust = ctx.el('div', { class: 'stack alpha-import-adjustment' },
+      ctx.el('h3', {}, '位置・傾き補正'),
+      ctx.el('p', { class: 'muted' }, sourceDescription(page)),
+      select(ctx, '回転', [0, 90, 180, 270].map((degrees) => [degrees, `${degrees}°`]), draft.rotation ?? 0, (degrees) => {
+        draft.rotation = Number(degrees);
+        schedulePreview();
+      }),
+      ctx.el('div', { class: 'alpha-import-controls' },
+        adjustmentInput('shiftX', '横のずれ（%）', -100, 100, .1, 100),
+        adjustmentInput('shiftY', '縦のずれ（%）', -100, 100, .1, 100),
+        adjustmentInput('angle', '傾き（°）', -45, 45, .1, 1)),
+      checkbox(ctx, '原本を重ねる', showOriginal, (checked) => { showOriginal = checked; schedulePreview(); }),
+      ctx.el('div', { class: 'toolbar' },
+        action(ctx, '補正を保存', () => saveCorrection({ ...draft }), 'primary'),
+        action(ctx, '補正をリセット', () => saveCorrection({ ...draft, rotation: 0, shiftX: 0, shiftY: 0, angle: 0 }))));
+
+    if (pageOptions) {
+      pageOptions.replaceChildren(adjust, exchange);
+      content.replaceChildren(preview);
+    } else {
+      content.replaceChildren(ctx.el('div', { class: 'alpha-import-editor' }, preview, adjust), exchange);
+    }
+    paintPreview();
+  }
+
+  selectPage(slot);
+  return detail;
+}
+
+export function renderAssignments(ctx, sessionId, classId) {
+  const view = mount(ctx);
+  const session = ctx.state.sessions.find(({ id }) => id === sessionId);
+  const cohort = session?.cohorts.find((item) => item.classId === classId) ?? session?.cohorts[0];
+  if (!cohort) {
+    const back = action(ctx, '採点一覧に戻る', () => ctx.go('grading'));
+    view.append(heading(ctx, '確認と修正'), ctx.el('p', { class: 'notice' }, '確認できる答案がありません。'));
+    if (ctx.sidebar) ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel stack' }, back));
+    else view.append(back);
+    return;
+  }
+
+  let active;
+  let busy = false;
+  let observer;
+  const loaders = new WeakMap();
+  const Observer = globalThis.IntersectionObserver;
+
+  function observe(target, load) {
+    if (!observer) return void load();
+    loaders.set(target, load);
+    observer.observe(target);
+  }
+
+  async function commit(mutate, { close = false, invalidate = true } = {}) {
+    if (busy) return;
+    const before = snapshotCohort(cohort);
+    if (!mutate()) {
+      ctx.message('使用できる答案と移動先を確認してください。', true);
+      return;
+    }
+    busy = true;
+    const previousFinished = session.finished;
+    if (invalidate && previousFinished) session.finished = false;
+    view.setAttribute('aria-busy', 'true');
+    try {
+      await ctx.save();
+      if (close) active = null;
+    } catch (error) {
+      Object.assign(cohort, before);
+      if (previousFinished) session.finished = previousFinished;
+      showImportError(ctx, error, '割り当てを保存できませんでした。');
+    } finally {
+      busy = false;
+      view.setAttribute('aria-busy', 'false');
+      if (view.isConnected) paint();
+    }
+  }
+
+  function open(location) {
+    active = location;
+    paint();
+    const editor = view.querySelector?.('.alpha-import-detail');
+    editor?.focus({ preventScroll: true });
+    editor?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function paint() {
+    observer?.disconnect();
+    if (Observer) {
+      observer = new Observer((entries) => {
+        entries.filter(({ isIntersecting }) => isIntersecting).forEach(({ target }) => {
+          observer.unobserve(target);
+          loaders.get(target)?.();
+          loaders.delete(target);
+        });
+      }, { rootMargin: '240px' });
+    }
+
+    const confirmable = cohort.rows.some((row) => row.confirmed && !row.absent && hasPaper(row.pages));
+    const grade = action(ctx, '採点に進む', () => ctx.go('grade', { sessionId, classId: cohort.classId }), 'primary');
+    grade.disabled = !confirmable;
+    const bar = ctx.el('div', { class: 'toolbar' },
+      action(ctx, '採点一覧に戻る', () => ctx.go('grading')),
+      session.cohorts.length > 1 && select(ctx, 'クラス', session.cohorts.map((item) => [item.classId, classLabel(item)]),
+        cohort.classId, (id) => ctx.go('assign', { sessionId, classId: id })),
+      grade);
+
+    const duplicateImages = duplicateScanImages(cohort);
+    const duplicateNotice = (pages) => pages.some((page) => duplicateImages.has(page?.dataUrl))
+      ? ctx.el('small', { class: 'badge is-warning', title: '同じ画像が含まれています。答案を開いて確認してください。' }, '重複の可能性')
+      : null;
+    const confirmed = cohort.rows.filter((row) => row.confirmed).length;
+    const shortage = cohort.rows.filter((row) => !row.absent && row.pages.some((page) => !page)).length;
+    const incompletePool = cohort.unassigned.filter((pages) => pages.some((page) => !page)).length;
+    const summary = ctx.el('p', { class: 'notice' },
+      `確定 ${confirmed}人 / 名簿 ${cohort.rows.length}人 · 答案なし・ページ不足 ${shortage}人 · 未割り当て ${cohort.unassigned.length}件`,
+      incompletePool ? `（うちページ不足 ${incompletePool}件）` : '');
+
+    const rows = cohort.rows.map((row, index) => {
+      const [status, style] = rowState(row);
+      const confirm = action(ctx, row.confirmed ? '確定を解除' : '確定', () => commit(() => {
+        row.confirmed = !row.confirmed;
+        return true;
+      }));
+      confirm.disabled = row.absent || !hasPaper(row.pages);
+      const detail = action(ctx, '答案を開く', () => open({ row: index }));
+      detail.disabled = row.absent;
+      return ctx.el('tr', {},
+        ctx.el('td', {}, String(row.no ?? '')),
+        ctx.el('th', { scope: 'row' }, row.name),
+        ctx.el('td', {}, identityPreview(ctx, session.template, row, observe)),
+        ctx.el('td', {}, ctx.el('span', { class: `badge ${style}` }, status),
+          duplicateNotice(row.pages),
+          ctx.el('small', { class: 'alpha-import-page-count' }, `${row.pages.filter(Boolean).length} / ${row.pages.length}ページ`)),
+        ctx.el('td', {}, ctx.el('div', { class: 'alpha-import-row-actions' }, detail, confirm,
+          !hasGrades(row) ? checkbox(ctx, '欠席', row.absent, (checked) => commit(() =>
+            setRowAbsence(cohort, index, checked))) : ctx.el('span', { class: 'muted' }, '採点済み'))));
+    });
+
+    const roster = ctx.el('section', { class: 'panel stack' },
+      ctx.el('h2', {}, '出席番号順'),
+      ctx.el('div', { class: 'table-wrap' }, ctx.el('table', { class: 'alpha-import-table' },
+        ctx.el('thead', {}, ctx.el('tr', {}, ...['番号', '氏名', '記名欄の筆跡', '状態', '確認・修正'].map((text) =>
+          ctx.el('th', { scope: 'col' }, text)))),
+        ctx.el('tbody', {}, ...rows))));
+
+    const pool = ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, '未割り当て'));
+    if (cohort.unassigned.length) {
+      pool.append(ctx.el('ul', { class: 'alpha-import-pool' }, ...cohort.unassigned.map((pages, index) =>
+        ctx.el('li', {}, ctx.el('span', {}, `${index + 1} · ${pages.filter(Boolean).length} / ${pages.length}ページ`),
+          duplicateNotice(pages), action(ctx, '答案を開く', () => open({ pool: index }))))));
+    }
+    const progress = ctx.el('p', { 'aria-live': 'polite', class: 'muted' });
+    const upload = input(ctx, 'このクラスの答案PDFを追加', '', async (control) => {
+      if (busy || !control.files?.length) return;
+      const files = fileList(control);
+      control.disabled = true;
+      busy = true;
+      const papers = [];
+      try {
+        for (const file of files) {
+          const pages = await ctx.media.readPdf(file, (done, total) => {
+            progress.textContent = `${file.name}（${done}/${total}ページ）`;
+          });
+          if (!view.isConnected) return;
+          papers.push(...groupScanPages(pages.map((page, index) => ({
+            ...page, sourceFile: file.name, sourcePage: index + 1,
+          })), session.template.pages.length));
+        }
+        if (!papers.length) throw new Error('答案PDFにページがありません。');
+      } catch (error) {
+        showImportError(ctx, error, '答案PDFを追加できませんでした。');
+        return;
+      } finally {
+        busy = false;
+        control.disabled = false;
+        control.value = '';
+        progress.textContent = '';
+      }
+      await commit(() => {
+        writePool(cohort, [...currentPool(cohort), ...papers.map((pages) => ({ pages, grades: {} }))]);
+        return true;
+      }, { invalidate: false });
+    }, { type: 'file', accept: '.pdf,application/pdf', multiple: '' });
+    const paperControls = active && ctx.sidebar ? ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
+      ctx.el('h2', {}, '答案の操作')) : null;
+    const editor = active && paperEditor(ctx, session, cohort, active, {
+      commit,
+      close: () => { active = null; paint(); },
+    }, paperControls);
+
+    const title = heading(ctx, '確認と修正', `${session.name} · ${classLabel(cohort)}`);
+    if (ctx.sidebar) {
+      ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel stack' }, bar, summary),
+        ...(paperControls ? [paperControls] : []), ctx.el('section', { class: 'panel stack' }, upload, progress));
+      view.replaceChildren(title, ...(editor ? [editor] : []), roster, pool);
+    } else {
+      pool.append(upload, progress);
+      view.replaceChildren(title, bar, summary, ...(editor ? [editor] : []), roster, pool);
+    }
+  }
+
+  paint();
+}
+

@@ -1,0 +1,213 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const paper = (mmWidth, mmHeight) => ({ width: mmWidth * 5, height: mmHeight * 5, mmWidth, mmHeight });
+const template = {
+  pages: [paper(257, 364), paper(364, 257)],
+  criteria: ["知識・技能", "思考・判断"],
+  regions: [
+    {id: "q1", kind: "answer", page: 0, label: "1", answer: "花", points: 6, criterion: "知識・技能"},
+    {id: "q2", kind: "answer", page: 1, label: "2", answer: "学校", practice: "学ぶ", points: 4, criterion: "思考・判断"},
+  ],
+};
+const makeRow = (studentId, grades, options = {}) => ({
+  studentId, name: studentId, no: 1, confirmed: true, absent: false,
+  grades: Object.fromEntries(Object.entries(grades).map(([id, grade]) =>
+    [id, typeof grade === "string" ? {mark: grade} : grade])),
+  pages: template.pages, ...options,
+});
+const mixed = makeRow("a1", {q1: "ng", q2: {mark: "partial", points: 2.5}});
+const zero = makeRow("a2", {q1: "ng", q2: "ng"});
+const incomplete = makeRow("a3", {q1: "ok"});
+const full = makeRow("b1", {q1: "ok", q2: "ok"});
+const cohort = {classId: "a", grade: "3", name: "1組", rows: [
+  mixed, zero, incomplete, makeRow("a4", {q1: "ok", q2: "ok"}, {absent: true}),
+  makeRow("a5", {q1: "ok", q2: "ok"}, {confirmed: false}),
+]};
+const peer = {classId: "b", grade: "3", name: "2組", rows: [full]};
+const older = {classId: "c", grade: "4", name: "3組", rows: [makeRow("c1", {q1: "ok", q2: "ok"})]};
+const session = {template, grade: "3", cohorts: [cohort, peer, older]};
+
+const moduleUnderTest = async () => import("../alpha-return.mjs").catch(error => {
+  if (error.code === "ERR_MODULE_NOT_FOUND" && error.message.includes("alpha-return.mjs")) {
+    assert.fail("返却用のページ構成・集計・PDF生成を実装する");
+  }
+  throw error;
+});
+
+test("2 in 1 puts both original pages on one PDF page per selected student", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const plan = makeReturnPlan(session, {layout: "two-up", paper: "A3", orientation: "landscape", classId: "a"});
+  assert.deepEqual(plan.map(page => [page.row.studentId, page.pages, page.widthMm, page.heightMm]), [
+    ["a1", [0, 1], 420, 297], ["a2", [0, 1], 420, 297],
+  ]);
+});
+
+test("original-size duplex preserves the dimensions and order of each side", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const plan = makeReturnPlan(session, {classId: "b"});
+  assert.deepEqual(plan.map(page => [page.pages, page.widthMm, page.heightMm]), [
+    [[0], 257, 364], [[1], 364, 257],
+  ]);
+});
+
+test("kanji practice keeps each student's front paired with their own practice or blank back", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const plan = makeReturnPlan({...session, cohorts: [{...cohort, rows: [mixed, full]}]}, {
+    practice: true, includePartial: true, paper: "A5", orientation: "portrait",
+  });
+  assert.deepEqual(plan.map(page => [page.kind, page.row.studentId, page.pages, page.widthMm, page.heightMm]), [
+    ["test", "a1", [0, 1], 148, 210], ["practice", "a1", [], 148, 210],
+    ["test", "b1", [0, 1], 148, 210], ["blank", "b1", [], 148, 210],
+  ]);
+  assert.deepEqual(plan[1].practice.map(item => [item.label, item.text]), [["1", "花"], ["2", "学ぶ"]]);
+});
+
+test("a single-sided original remains one page unless a practice back is requested", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const single = {
+    template: {...template, pages: [template.pages[0]], regions: [template.regions[0]]},
+    cohorts: [cohort],
+  };
+  const plan = makeReturnPlan(single, {model: true, correctRate: true, averages: true});
+  assert.deepEqual(plan.map(page => [page.kind, page.pages]), [["test", [0]], ["test", [0]], ["test", [0]]]);
+  const practice = makeReturnPlan(single, {practice: true, includePartial: false});
+  assert.deepEqual(practice.map(page => page.kind), ["test", "practice", "test", "practice", "test", "blank"]);
+});
+
+test("a partial-credit question appears in kanji practice only when requested", async () => {
+  const {practiceItems} = await moduleUnderTest();
+  assert.deepEqual(practiceItems(template, mixed).map(item => item.id), ["q1"]);
+  assert.deepEqual(practiceItems(template, mixed, {includePartial: true, selectedIds: ["q2"]}), [
+    {id: "q2", label: "2", text: "学ぶ"},
+  ]);
+});
+
+test("page and criterion selections correctly narrow scores without counting score boxes", async () => {
+  const {scoreForRegion} = await moduleUnderTest();
+  assert.deepEqual(scoreForRegion(template, mixed, {criterion: "", scope: ""}), {points: 2.5, max: 10});
+  assert.deepEqual(scoreForRegion(template, mixed, {criterion: "思考・判断", scope: "1"}), {points: 2.5, max: 4});
+  assert.deepEqual(scoreForRegion(template, mixed, {criterion: "", scope: 0}), {points: 0, max: 6});
+});
+
+test("statistics count partial marks in the question denominator and real zero in completed averages", async () => {
+  const {returnStatistics} = await moduleUnderTest();
+  const classStats = returnStatistics(session, cohort, "class");
+  assert.deepEqual(classStats.correctRates, {q1: 100 / 3, q2: 0});
+  assert.deepEqual(classStats.averages, {"知識・技能": 0, "思考・判断": 1.25});
+  const gradeStats = returnStatistics(session, cohort, "grade");
+  assert.deepEqual(gradeStats.correctRates, {q1: 50, q2: 100 / 3});
+  assert.deepEqual(gradeStats.averages, {"知識・技能": 2, "思考・判断": 6.5 / 3});
+  const emptyStats = returnStatistics(session, {...cohort, rows: []}, "class");
+  assert.deepEqual(emptyStats, {
+    correctRates: {q1: null, q2: null},
+    averages: {"知識・技能": null, "思考・判断": null},
+  });
+});
+
+test("fit keeps the student image aspect ratio and separates both placements", async () => {
+  const {fitImage, pagePlacements} = await moduleUnderTest();
+  assert.deepEqual(fitImage(100, 200, {x: 12, y: 5, w: 300, h: 200}), {x: 112, y: 5, w: 100, h: 200});
+  const [left, right] = pagePlacements(420, 297, [{width: 210, height: 297}, {width: 210, height: 297}]);
+  assert.ok(Math.abs(left.w / left.h - 210 / 297) < 1e-12);
+  assert.ok(left.x + left.w < right.x);
+  assert.ok(right.x + right.w <= 420);
+});
+
+test("PDF declares the real page dimensions and a blank back without an image", async () => {
+  const {buildReturnPdf} = await moduleUnderTest();
+  const image = new Uint8Array([0xff, 0xd8, 0, 0xff, 0xd9]);
+  const file = buildReturnPdf([
+    {widthMm: 210, heightMm: 297, width: 1680, height: 2376, jpeg: image},
+    {widthMm: 297, heightMm: 210},
+  ]);
+  const source = Buffer.from(file).toString("latin1");
+  assert.match(source, /^%PDF-1\.4\n/);
+  assert.match(source, /\/Count 2/);
+  assert.match(source, /\/MediaBox \[0 0 595\.276 841\.89\]/);
+  assert.match(source, /\/MediaBox \[0 0 841\.89 595\.276\]/);
+  assert.equal(source.match(/\/Subtype \/Image/g)?.length, 1);
+  assert.ok(source.includes(Buffer.from(image).toString("latin1")));
+  const xrefIndex = Number(source.match(/startxref\n(\d+)/)[1]);
+  assert.equal(source.slice(xrefIndex, xrefIndex + 4), "xref");
+  const entries = source.slice(xrefIndex).split("\n").slice(3).filter(line => line.endsWith(" n "));
+  for (const [index, entry] of entries.entries()) {
+    const offset = Number(entry.slice(0, 10));
+    assert.ok(source.startsWith((index + 1) + " 0 obj", offset));
+  }
+});
+
+test("model answer labels follow the selected questions without generating extra pages", async () => {
+  const {modelAnswerLines} = await moduleUnderTest();
+  assert.deepEqual(modelAnswerLines(template, ["q2"]), ["2　学校"]);
+  assert.deepEqual(modelAnswerLines(template, []), []);
+});
+
+test("statistics lines support either enabled measure and the scope of the registered region", async () => {
+  const {statisticsLines, returnStatistics} = await moduleUnderTest();
+  const statistics = returnStatistics(session, cohort, "class");
+  assert.deepEqual(statisticsLines(template, {scope: "0"}, statistics, {correctRate: true}), [
+    "クラスの正答率", "1　33.3%",
+  ]);
+  assert.deepEqual(statisticsLines(template, {criterion: "思考・判断"}, statistics, {averages: true, statsScope: "grade"}), [
+    "学年の平均点", "思考・判断　1.3点",
+  ]);
+});
+
+test("oversized practice is flagged within the fixed reverse side", async () => {
+  const {practiceLayout} = await moduleUnderTest();
+  const items = Array.from({length: 70}, (_unused, index) => ({
+    id: "q" + index, label: String(index + 1), text: "森",
+  }));
+  const layout = practiceLayout(148, 210, items);
+  assert.ok(layout.rows.length > 0 && layout.rows.length < items.length);
+  assert.equal(layout.overflow, true);
+  assert.ok(layout.rows.every(row => row.y + row.cell <= 210));
+});
+
+test("layout uses the rotated original size and optionally separates odd duplex sets", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const third = {...paper(210, 297), rotation: 90};
+  const pages = [...template.pages, third];
+  const plan = makeReturnPlan({
+    template: {...template, pages},
+    cohorts: [{...peer, rows: [{...full, pages}]}],
+  }, {pairDuplex: true});
+  assert.deepEqual(plan.map(page => [page.kind, page.widthMm, page.heightMm]), [
+    ["test", 257, 364], ["test", 364, 257], ["test", 297, 210], ["blank", 297, 210],
+  ]);
+});
+
+test("comments near the right and bottom edges stay within the original answer sheet", async () => {
+  const {noteTextAnchor} = await moduleUnderTest();
+  assert.deepEqual(noteTextAnchor({x: 50, y: 25, w: 200, h: 300}, {x: 0.95, y: 0.98}), {
+    align: "right", bottom: true, width: 190,
+  });
+  assert.deepEqual(noteTextAnchor({x: 50, y: 25, w: 200, h: 300}, {x: 0.25, y: 0.5}), {
+    align: "left", bottom: false, width: 150,
+  });
+});
+
+test("registered practice uses the custom term and respects a disabled question", async () => {
+  const {practiceItems} = await moduleUnderTest();
+  const registered = {...template, regions: [
+    {...template.regions[0], practice: false},
+    {...template.regions[1], practice: true, practiceText: "学習"},
+  ]};
+  assert.deepEqual(practiceItems(registered, zero), [{id: "q2", label: "2", text: "学習"}]);
+  const legacy = {...registered, regions: [{...registered.regions[0], practice: true}]};
+  assert.deepEqual(practiceItems(legacy, zero), [{id: "q1", label: "1", text: "花"}]);
+});
+
+test("averages use the registered statistics page scope", async () => {
+  const {returnStatistics} = await moduleUnderTest();
+  const bothPages = {...template, regions: [
+    template.regions[0],
+    {...template.regions[1], criterion: "知識・技能"},
+  ]};
+  const scopedCohort = {...cohort, rows: [
+    {...mixed, grades: {...mixed.grades, q1: {mark: "ok"}}}, zero,
+  ]};
+  const statistics = returnStatistics({...session, template: bothPages}, scopedCohort, "class", {scope: 1});
+  assert.deepEqual(statistics.averages, {"知識・技能": 1.25, "思考・判断": 0});
+});

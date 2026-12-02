@@ -1,0 +1,101 @@
+.return-workspace {
+  display: grid;
+  grid-template-columns: minmax(235px, 310px) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+
+.return-settings,
+.return-setting,
+.return-setting-details,
+.return-preview {
+  display: grid;
+  align-content: start;
+  gap: .7rem;
+  min-width: 0;
+}
+
+.return-setting + .return-setting {
+  border-top: 1px solid var(--line);
+  padding-top: .85rem;
+  margin-top: .15rem;
+}
+
+.return-setting h2 {
+  font-size: 1rem;
+}
+
+.return-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: .45rem;
+  min-width: 0;
+  padding: .25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.return-choice input {
+  flex: none;
+  margin: .12rem 0 0;
+}
+
+.return-checklist {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  max-height: 12rem;
+  padding: .35rem .6rem;
+  overflow-y: auto;
+}
+
+.return-preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  flex-wrap: wrap;
+}
+
+.return-page-nav select {
+  flex: 1;
+  min-width: 8rem;
+}
+
+.return-settings details > summary,
+.return-practice-choices > summary {
+  cursor: pointer;
+  padding: .3rem 0;
+}
+
+.return-practice-choices .return-checklist {
+  margin-top: .3rem;
+}
+
+.return-stage {
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  min-height: 13rem;
+  background: #ede8df;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: clamp(.65rem, 2vw, 1.25rem);
+  overflow: auto;
+}
+
+.return-stage canvas {
+  display: block;
+  height: auto;
+  width: auto;
+  max-width: 100%;
+  max-height: 75vh;
+  object-fit: contain;
+  background: #fff;
+  box-shadow: 0 2px 14px rgba(75, 52, 36, .14);
+}
+
+@media (max-width: 760px) {
+  .return-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
