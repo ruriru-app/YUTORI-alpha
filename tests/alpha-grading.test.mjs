@@ -163,8 +163,7 @@ test("the drag bounds leave the palette below the header and inside the viewport
   assert.deepEqual(boundPalettePosition({ left: 900, top: 697 }, { width: 280, height: 112 }, viewport),
     { left: 712, top: 580 });
 });
-test("pending bulk grading locks the question controls and a failed save restores their previous state", async () => {
-  const { renderGrade } = await import("../alpha-grading.mjs");
+function gradeView(renderGrade, { grades = {}, save = async () => {}, active } = {}) {
   const ownerDocument = { defaultView: { innerWidth: 1200, innerHeight: 800 }, querySelector: () => null };
   class GradeNode {
     constructor(tag, attrs = {}, children = []) {
@@ -172,7 +171,7 @@ test("pending bulk grading locks the question controls and a failed save restore
       this.attrs = attrs;
       this.children = children;
       this.handlers = {};
-      this.style = { setProperty() {} };
+      this.style = { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } };
       this.dataset = {};
       this.ownerDocument = ownerDocument;
       this.isConnected = true;
@@ -181,8 +180,10 @@ test("pending bulk grading locks the question controls and a failed save restore
     setAttribute(key, value) { this.attrs[key] = value; }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
-    getBoundingClientRect() { return { width: 300, height: 100, top: 80, left: 892 }; }
-    async fire(event) { await this.handlers[event]?.({ target: this }); }
+    getBoundingClientRect() { return { width: 300, height: 100, top: 80, left: 892, right: 1192 }; }
+    focus() { ownerDocument.activeElement = this; }
+    select() {}
+    async fire(event, extras = {}) { await this.handlers[event]?.({ target: this, preventDefault() {}, ...extras }); }
     find(match) {
       if (match(this)) return this;
       for (const child of this.children) {
@@ -194,39 +195,132 @@ test("pending bulk grading locks the question controls and a failed save restore
     }
   }
   const el = (tag, attrs, ...children) => new GradeNode(tag, attrs, children);
-  const row = { ...structuredClone(submitted), no: 1, name: "架空児童" };
-  const session = { id: "session", name: "架空テスト", template, cohorts: [{ classId: "class", name: "1組", rows: [row] }] };
+  const row = { ...structuredClone(submitted), grades, no: 1, name: "架空児童" };
+  const session = { id: "session", name: "架空テスト", template, currentQuestions: { class: active },
+    cohorts: [{ classId: "class", name: "1組", rows: [row] }] };
   const root = el("main", {});
+  renderGrade({ root, el, state: { sessions: [session] }, save, message() {}, media: { crop: async () => el("canvas", {}) } },
+    "session", "class");
+  return { root, row, session, byLabel: (label) => root.find(node => node.attrs["aria-label"] === label),
+    tab: (number) => root.find(node => node.attrs.role === "tab" && node.children[0] === String(number)),
+    byClass: (className, tag) => root.find(node => (!tag || node.tag === tag) && node.attrs.class?.split(" ").includes(className)) };
+}
+
+test("pending bulk grading locks numeric tabs and the partial default, then restores them after a failed save", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
   let rejectSave;
   let saves = 0;
   const save = () => {
     saves += 1;
     return new Promise((resolve, reject) => { rejectSave = reject; });
   };
-  renderGrade({ root, el, state: { sessions: [session] }, save, message() {}, media: { crop: async () => el("canvas", {}) } },
-    "session", "class");
-  const byLabel = (label) => root.find(node => node.attrs["aria-label"] === label);
-  const byText = (label) => root.find(node => node.tag === "button" && node.children[0] === label);
-  const picker = byLabel("採点する設問");
+  const { root, row, session, byLabel, tab } = gradeView(renderGrade, { save });
   const initial = byLabel("この設問の部分点初期値");
-  const previous = byText("前の設問");
-  const next = byText("次の設問");
-  assert.equal(previous.disabled, true);
-  assert.equal(next.disabled, false);
+  const columns = byLabel("横方向の答案数");
+  assert.equal(tab(1).attrs["aria-selected"], "true");
+  assert.equal(tab(2).disabled, false);
   const pending = root.find(node => node.attrs["data-alpha-palette-fill"] === "ok").fire("click");
   assert.equal(row.grades.written.mark, "ok");
-  assert.deepEqual([picker.disabled, initial.disabled, previous.disabled, next.disabled], [true, true, true, true]);
+  assert.deepEqual([tab(1).disabled, tab(2).disabled, tab(3).disabled, initial.disabled, columns.disabled],
+    [true, true, true, true, true]);
 
-  picker.value = "1";
-  await picker.fire("change");
+  await tab(2).fire("click");
   initial.valueAsNumber = 1;
   await initial.fire("change");
-  assert.equal(picker.value, "0");
+  assert.equal(tab(1).attrs["aria-selected"], "true");
+  assert.equal(session.currentQuestions.class, undefined);
   assert.equal(initial.value, 2);
+  columns.value = "8";
+  await columns.fire("change");
+  assert.equal(columns.value, "");
+  assert.equal(session.gradingColumns, undefined);
   assert.equal(saves, 1);
 
   rejectSave(new Error("保存失敗"));
   await pending;
   assert.equal(row.grades.written, undefined);
-  assert.deepEqual([picker.disabled, initial.disabled, previous.disabled, next.disabled], [false, false, true, false]);
+  assert.deepEqual([tab(1).disabled, tab(2).disabled, tab(3).disabled, initial.disabled, columns.disabled],
+    [false, false, false, false, false]);
+});
+
+test("number tabs preserve the current question and only the partial score is individually editable", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const grades = { choice: { mark: "partial", points: 1.25, notes: [] } };
+  const { root, row, session, tab, byLabel, byClass } = gradeView(renderGrade, { active: "choice", grades });
+  assert.deepEqual([tab(1).attrs["aria-selected"], tab(2).attrs["aria-selected"]], ["false", "true"]);
+  assert.equal(byClass("grade-model"), null);
+  assert.ok(byClass("grade-card-zoom", "button"));
+  assert.equal(byClass("grade-controls"), null);
+
+  const initial = byLabel("この設問の部分点初期値");
+  initial.valueAsNumber = 1.5;
+  await initial.fire("change");
+  assert.equal(row.grades.choice.points, 1.25);
+  const points = byClass("grade-card-points", "button");
+  const field = byClass("grade-card-points", "input");
+  assert.equal(points.hidden, false);
+  assert.equal(points.textContent, "1.25");
+  assert.equal(field.hidden, true);
+  await points.fire("click");
+  assert.equal(field.hidden, false);
+  field.valueAsNumber = 1.75;
+  await field.fire("keydown", { key: "Enter" });
+  assert.equal(field.hidden, true);
+  assert.equal(points.textContent, "1.75");
+  assert.equal(row.grades.choice.points, 1.75);
+  await points.fire("click");
+  field.valueAsNumber = 0.5;
+  await field.fire("keydown", { key: "Escape" });
+  assert.equal(row.grades.choice.points, 1.75);
+  assert.equal(field.hidden, true);
+
+  await root.find(node => node.attrs["data-alpha-palette-mark"] === "partial").fire("click");
+  await byClass("grade-crop", "button").fire("click");
+  assert.equal(row.grades.choice.mark, undefined);
+  await byClass("grade-crop", "button").fire("click");
+  assert.deepEqual([row.grades.choice.mark, row.grades.choice.points], ["partial", 1.5]);
+
+  await tab(2).fire("keydown", { key: "ArrowRight" });
+  assert.equal(session.currentQuestions.class, "vocabulary");
+  assert.equal(tab(3).attrs["aria-selected"], "true");
+  await root.find(node => node.attrs["data-alpha-palette-mark"] === "ok").fire("click");
+  await byClass("grade-crop", "button").fire("click");
+  assert.equal(row.grades.vocabulary.mark, "ok");
+  const card = byClass("grade-card");
+  await card.fire("click", { target: { closest: () => byClass("grade-card-zoom", "button") } });
+  assert.equal(row.grades.vocabulary.mark, "ok");
+  await card.fire("click", { target: byClass("grade-card-head") });
+  assert.equal(row.grades.vocabulary.mark, undefined);
+  await card.fire("keydown", { key: "Enter" });
+  assert.equal(row.grades.vocabulary.mark, "ok");
+  assert.equal(byClass("grade-card-points", "button").hidden, true);
+  assert.equal(byClass("grade-card-points", "input").hidden, true);
+  await byClass("grade-crop", "button").fire("click");
+  assert.equal(row.grades.vocabulary.mark, undefined);
+});
+test("manual grading columns match 1–14, persist across questions, and update existing cards", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const { row, session, tab, byLabel, byClass } = gradeView(renderGrade, { grades: { written: { mark: "ok", points: 4 } } });
+  const columns = byLabel("横方向の答案数");
+  const firstGrid = byClass("grade-grid");
+  assert.equal(columns.children.length, 15);
+  assert.equal(columns.children.at(-1).children[0], "14");
+  assert.equal(firstGrid.dataset.columns, undefined);
+  columns.value = "14";
+  await columns.fire("change");
+  assert.equal(session.gradingColumns, 14);
+  assert.equal(firstGrid.dataset.columns, "14");
+  assert.equal(firstGrid.style["--grade-chosen-columns"], "14");
+  assert.equal(byClass("grade-grid"), firstGrid);
+  assert.equal(row.grades.written.mark, "ok");
+
+  await tab(2).fire("click");
+  const nextGrid = byClass("grade-grid");
+  assert.equal(nextGrid.dataset.columns, "14");
+  columns.value = "";
+  await columns.fire("change");
+  assert.equal(nextGrid.dataset.columns, undefined);
+  assert.equal(nextGrid.style["--grade-chosen-columns"], undefined);
+  assert.equal(Object.hasOwn(session, "gradingColumns"), false);
+  assert.equal(tab(2).attrs["aria-selected"], "true");
 });

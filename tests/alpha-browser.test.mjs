@@ -186,7 +186,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.equal(backup.metadata.templates[0].name,'漢字まとめ');
     await click('採点');
     await click('採点を開く');
-    assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('次の設問') && document.querySelector('.workspace-main .grade-grid') !== null"),true);
+    assert.equal(await evaluate("Boolean(document.querySelector('.workspace-main .grade-tabs [aria-selected=true]') && document.querySelector('.workspace-main .grade-initial-points input') && document.querySelector('.workspace-main .grade-column-setting select') && document.querySelector('.workspace-main .grade-grid'))"),true);
     await click('結果出力');
     await waitText('CSVプレビュー');
     assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('テストとクラスを選択') && document.querySelector('.workspace-main').innerText.includes('CSVプレビュー')"),true);

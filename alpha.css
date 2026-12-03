@@ -111,8 +111,8 @@ legend {font-weight:650}
   background:#284f74;color:#fff;padding:.72rem 1rem;border-radius:10px;box-shadow:var(--shadow);
 }
 .site-toast.error {background:#873931}
-.grade-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:.8rem}
-.grade-card {display:grid;gap:.55rem;align-content:start;border:1px solid var(--line);border-radius:11px;background:var(--paper);padding:.72rem;min-width:0}
+.grade-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.58rem}
+.grade-card {display:grid;gap:.33rem;align-content:start;border:1px solid var(--line);border-radius:9px;background:var(--paper);padding:.48rem;min-width:0}
 .grade-card canvas {display:block;margin:auto;height:auto;max-height:32vh;width:auto}
 @media (max-width:825px) {
   .topbar {grid-template-columns:minmax(0,1fr) auto;gap:.35rem .7rem}
@@ -129,13 +129,99 @@ legend {font-weight:650}
 .grade-screen,.grade-layout,.grade-dialog-content,.grade-notes {display:grid;gap:.85rem;min-width:0}
 .grade-actions,.grade-controls,.grade-facts,.grade-student {display:flex;gap:.55rem;flex-wrap:wrap;align-items:center}
 .grade-question {display:flex;justify-content:space-between;gap:.8rem;flex-wrap:wrap}
-.grade-model {font-weight:700;color:var(--green);white-space:pre-wrap;overflow-wrap:anywhere}
-.grade-mark {font-weight:800}
-.grade-card[data-mark=ok] {border-color:#a4c9b0}
-.grade-card[data-mark=ng] {border-color:#edc3bd}
-.grade-card[data-mark=partial] {border-color:#eac08b}
-.grade-crop {display:grid;place-items:center;width:100%;min-height:4rem;background:#fff;padding:.25rem;overflow:hidden}
-.grade-crop canvas {max-height:10rem;object-fit:contain}
+.grade-screen {gap:.62rem}
+.grade-screen > .panel.grade-layout {gap:.25rem;padding:.62rem .82rem}
+.grade-screen > .panel.grade-layout h1 {font-size:clamp(1.12rem,2.1vw,1.5rem)}
+.grade-screen > .panel.grade-layout > p {margin-top:0;color:var(--muted);font-size:.86rem}
+.grade-screen > .grade-layout:not(.panel) {container-type:inline-size;grid-template-columns:minmax(0,1fr);gap:.58rem}
+.grade-screen [role="tabpanel"] {min-width:0}
+.grade-question-toolbar {display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;gap:.55rem;min-width:0}
+.grade-tabs {
+  display:flex;
+  align-items:center;
+  gap:.32rem;
+  min-width:0;
+  max-width:100%;
+  padding:.25rem .28rem .42rem;
+  border-bottom:1px solid var(--line);
+  overflow-x:auto;
+  overscroll-behavior-inline:contain;
+  scrollbar-width:thin;
+  scrollbar-color:#a8c7e8 transparent;
+}
+.grade-tab {
+  flex:0 0 auto;
+  min-width:2.55rem;
+  min-height:2.2rem;
+  padding:.24rem .43rem;
+  border-radius:8px 8px 4px 4px;
+  font-size:.88rem;
+  font-variant-numeric:tabular-nums;
+}
+button.grade-tab[aria-selected="true"] {border-color:var(--accent-dark);background:var(--accent);color:#193553}
+.grade-initial-points,.grade-column-setting {display:inline-flex;align-items:center;gap:.28rem;font-size:.85rem;white-space:nowrap}
+.grade-initial-points input {width:3.55rem;min-height:2.1rem;padding:.25rem .33rem;appearance:textfield;font-variant-numeric:tabular-nums}
+.grade-column-setting select {min-height:2.1rem;padding:.24rem .32rem}
+
+.grade-card[data-mark="ok"] {background:#fce8e8;border-color:#f4a6a6;--grade-mark-color:#9b3e45}
+.grade-card[data-mark="ng"] {background:#e8f0fc;border-color:#a4c2f4;--grade-mark-color:#315b96}
+.grade-card[data-mark="partial"] {background:#edf5e9;border-color:#b7d7a8;--grade-mark-color:#3f6a34}
+.grade-card:not([data-state="absent"],[data-state="unavailable"]) {cursor:pointer}
+.grade-card[data-state="absent"],.grade-card[data-state="unavailable"] {border-style:dashed;background:#f6f8fb;color:var(--muted)}
+.grade-card-head {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.28rem;min-width:0;min-height:1.7rem}
+.grade-card-head > strong {
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+  min-width:0;
+  overflow:hidden;
+  overflow-wrap:anywhere;
+  font-size:.9rem;
+  line-height:1.28;
+}
+.grade-card-tools {display:flex;align-items:center;justify-content:flex-end;gap:.2rem;min-width:0;white-space:nowrap}
+.grade-card-mark {color:var(--grade-mark-color,var(--ink));font-size:1rem;font-weight:800;line-height:1}
+.grade-card-zoom {
+  display:grid;
+  place-items:center;
+  flex:0 0 auto;
+  width:1.7rem;
+  min-height:1.7rem;
+  padding:0;
+  border-radius:6px;
+  background:var(--paper);
+}
+.grade-card-zoom-icon {position:relative;display:block;width:.82rem;height:.82rem;color:var(--accent-dark)}
+.grade-card-zoom-icon::before {
+  content:"";
+  position:absolute;
+  inset:0 .21rem .21rem 0;
+  border:1.5px solid currentColor;
+  border-radius:50%;
+}
+.grade-card-zoom-icon::after {
+  content:"";
+  position:absolute;
+  right:-.015rem;
+  bottom:.07rem;
+  width:.35rem;
+  height:1.5px;
+  border-radius:2px;
+  background:currentColor;
+  transform:rotate(45deg);
+}
+.grade-card-points {font-size:.8rem;font-variant-numeric:tabular-nums}
+button.grade-card-points,input.grade-card-points[type="number"] {
+  min-height:1.7rem;
+  border-radius:6px;
+  padding:.08rem .28rem;
+  text-align:center;
+}
+button.grade-card-points {min-width:1.6rem;background:var(--paper);color:var(--grade-mark-color,var(--ink))}
+input.grade-card-points[type="number"] {width:3rem;appearance:textfield}
+.grade-initial-points input::-webkit-inner-spin-button,input.grade-card-points::-webkit-inner-spin-button {appearance:none;margin:0}
+.grade-crop {display:grid;place-items:center;width:100%;min-height:2.65rem;background:#fff;padding:.16rem;overflow:hidden;border-radius:6px}
+.grade-crop canvas {display:block;width:auto;height:auto;max-height:clamp(6.75rem,18vh,11rem);object-fit:contain}
 .grade-points {font-variant-numeric:tabular-nums}
 .grade-dialog {max-width:min(68rem,calc(100% - 2rem));width:100%;max-height:calc(100vh - 2rem);overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);color:var(--ink)}
 .grade-dialog::backdrop {background:#2c211e80}
@@ -144,6 +230,41 @@ legend {font-weight:650}
 .grade-note {display:flex;gap:.45rem;align-items:center;flex-wrap:wrap}
 .grade-text {max-width:30rem}
 .grade-actions button[aria-pressed=true],.grade-controls button[aria-pressed=true] {background:var(--accent-light);border-color:var(--accent-dark);color:var(--accent-dark)}
+
+@container (width < 19.75rem) {
+  .grade-grid {grid-template-columns:minmax(0,1fr)}
+}
+@container (width >= 33rem) {
+  .grade-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@container (width >= 44rem) {
+  .grade-grid {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@container (width >= 61rem) {
+  .grade-grid {grid-template-columns:repeat(5,minmax(0,1fr))}
+}
+@container (width < 40rem) {
+  .grade-question-toolbar {grid-template-columns:max-content minmax(0,1fr);gap:.3rem .55rem}
+  .grade-tabs {grid-column:1 / -1}
+}
+@container (width < 24rem) {
+  .grade-question-toolbar {grid-template-columns:minmax(0,1fr)}
+}
+@media (pointer:coarse) {
+  .grade-tab {min-height:2.6rem}
+  .grade-card-zoom {width:2.25rem;min-height:2.25rem}
+  button.grade-card-points,input.grade-card-points[type="number"] {min-height:2.25rem}
+}
+
+.grade-grid[data-columns] {
+  grid-template-columns:repeat(var(--grade-chosen-columns),minmax(9.25rem,1fr));
+  max-width:100%;
+  overflow-x:auto;
+  padding:.18rem .18rem .4rem;
+  overscroll-behavior-inline:contain;
+  scrollbar-width:thin;
+  scrollbar-color:#a8c7e8 transparent;
+}
 
 #workspace {max-width:none;padding:clamp(.65rem,1.2vw,1.15rem)}
 .workspace-layout {

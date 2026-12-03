@@ -1,5 +1,11 @@
 import { loadPaletteSettings, loadPalettePosition, savePalettePosition } from "./alpha-palette-settings.mjs";
 
+const gradeColumnLimit = 14;
+
+function gradingColumns(value) {
+  return Number.isInteger(value) && value >= 1 && value <= gradeColumnLimit ? value : null;
+}
+
 const marks = {
   ok: { symbol: "○", label: "正解", asset: "grade-circle-hand.svg" },
   ng: { symbol: "×", label: "不正解", asset: "grade-cross-hand.svg" },
@@ -99,8 +105,8 @@ function makeButton(el, text, onClick, attrs = {}) {
   return button;
 }
 
-function numberField(el, max, value, label) {
-  const input = el("input", { type: "number", min: 0, max, step: "any", class: "grade-points", "aria-label": label });
+function numberField(el, max, value, label, attrs = {}) {
+  const input = el("input", { type: "number", min: 0, max, step: "any", class: "grade-points", "aria-label": label, ...attrs });
   input.value = value;
   return input;
 }
@@ -272,13 +278,57 @@ export function renderGrade(ctx, sessionId, classId) {
   let markViews = [];
   let cropLabels = [];
   let refreshQuestionTools = () => {};
+  let currentCards = null;
   const screen = el("section", { class: "grade-screen", "aria-label": "設問別採点" });
   const tools = questions.length ? createGradingPalette(el, choosePen, fillRemaining, undoBulk) : null;
   const summary = el("p", { "aria-live": "polite" });
   const remaining = el("p", { class: "muted" });
   const editor = el("div", { class: "grade-layout" });
   const questionTools = sidebar && questions.length
-    ? el("section", { class: "panel grade-layout", "aria-label": "設問の操作" }) : null;
+    ? el("section", { class: "panel grade-layout", "aria-label": "キーボード操作" }) : null;
+  const tabButtons = questions.map((_, position) => {
+    const tab = makeButton(el, String(position + 1), () => navigate(position, true), {
+      id: "alpha-grade-tab-" + (position + 1), class: "grade-tab", role: "tab",
+      "aria-label": "設問 " + (position + 1), "aria-controls": "alpha-grade-answers",
+    });
+    tab.addEventListener("keydown", event => {
+      if (paletteBusy || event.altKey || event.ctrlKey || event.metaKey) return;
+      const destination = {
+        ArrowLeft: (position + questions.length - 1) % questions.length,
+        ArrowRight: (position + 1) % questions.length,
+        Home: 0, End: questions.length - 1,
+      }[event.key];
+      if (destination === undefined) return;
+      event.preventDefault();
+      navigate(destination, true);
+    });
+    return tab;
+  });
+  const tabs = el("div", { class: "grade-tabs", role: "tablist", "aria-label": "採点する設問" }, ...tabButtons);
+  const initialPoints = el("label", { class: "grade-initial-points" });
+  const columnSelect = el("select", { "aria-label": "横方向の答案数" }, el("option", { value: "" }, "自動"),
+    ...Array.from({ length: gradeColumnLimit }, (_, index) => el("option", { value: String(index + 1) }, String(index + 1))));
+  columnSelect.value = String(gradingColumns(session.gradingColumns) ?? "");
+  columnSelect.addEventListener("change", () => {
+    const previous = gradingColumns(session.gradingColumns);
+    if (paletteBusy) {
+      columnSelect.value = String(previous ?? "");
+      return;
+    }
+    const next = gradingColumns(Number(columnSelect.value));
+    if (next === previous) return;
+    if (next === null) delete session.gradingColumns;
+    else session.gradingColumns = next;
+    applyGridColumns();
+    void store();
+  });
+  const columnsSetting = el("label", { class: "grade-column-setting" }, "横方向の答案数", columnSelect);
+  const answerPanel = el("div", { id: "alpha-grade-answers", role: "tabpanel" });
+  const keyboardTools = questionTools ?? el("div", { class: "grade-layout" });
+  if (questions.length) {
+    editor.append(el("div", { class: "grade-question-toolbar" }, tabs, initialPoints, columnsSetting), answerPanel);
+    if (!questionTools) editor.append(keyboardTools);
+  }
   const finish = makeButton(el, "全クラスの採点を完了", finishSession, { class: "primary" });
   const navigation = el("div", { class: "grade-actions" },
     makeButton(el, "採点一覧", () => ctx.go("grading")),
@@ -404,18 +454,42 @@ export function renderGrade(ctx, sessionId, classId) {
     }
   }
 
+  function applyGridColumns() {
+    if (!currentCards) return;
+    const count = gradingColumns(session.gradingColumns);
+    if (count === null) {
+      delete currentCards.dataset.columns;
+      currentCards.style.removeProperty("--grade-chosen-columns");
+    } else {
+      currentCards.dataset.columns = String(count);
+      currentCards.style.setProperty("--grade-chosen-columns", String(count));
+    }
+  }
+
+  function revealActiveTab(focus) {
+    const activeTab = tabButtons[index];
+    if (focus) activeTab.focus({ preventScroll: true });
+    const selected = activeTab.getBoundingClientRect();
+    const viewport = tabs.getBoundingClientRect();
+    if (selected.left < viewport.left) tabs.scrollLeft -= viewport.left - selected.left;
+    else if (selected.right > viewport.right) tabs.scrollLeft += selected.right - viewport.right;
+  }
+
   function navigate(nextIndex, focus) {
-    if (paletteBusy || !questions[nextIndex] || nextIndex === index) return;
+    if (paletteBusy || !questions[nextIndex]) return;
+    if (nextIndex === index) {
+      if (focus) revealActiveTab(true);
+      return;
+    }
     index = nextIndex;
     selectedQuestions[classId] = questions[index].id;
     drawQuestion(focus);
     void store();
   }
 
-  function drawQuestion(focus) {
+  function drawQuestion(focus = false) {
     const question = questions[index];
     const max = scoreLimit(question.points);
-    const label = question.label || `設問 ${index + 1}`;
     const defaultPoints = () => Math.min(max, scoreLimit(session.partial?.[question.id] ?? max / 2));
     const initialPartial = numberField(el, max, defaultPoints(), "この設問の部分点初期値");
     initialPartial.addEventListener("change", () => {
@@ -434,54 +508,40 @@ export function renderGrade(ctx, sessionId, classId) {
       void store();
     });
 
-    const picker = el("select", { "aria-label": "採点する設問" },
-      ...questions.map((item, position) => el("option", { value: String(position) }, item.label || `設問 ${position + 1}`)));
-    picker.value = String(index);
-    picker.addEventListener("change", () => {
-      if (paletteBusy) picker.value = String(index);
-      else navigate(Number(picker.value), "picker");
-    });
-    const previous = makeButton(el, "前の設問", () => navigate(index - 1, "previous"));
-    const next = makeButton(el, "次の設問", () => navigate(index + 1, "next"));
     refreshQuestionTools = () => {
-      picker.disabled = paletteBusy;
+      for (const [position, tab] of tabButtons.entries()) {
+        tab.disabled = paletteBusy;
+        tab.tabIndex = position === index ? 0 : -1;
+        tab.setAttribute("aria-selected", String(position === index));
+      }
       initialPartial.disabled = paletteBusy;
-      previous.disabled = paletteBusy || index === 0;
-      next.disabled = paletteBusy || index === questions.length - 1;
+      columnSelect.disabled = paletteBusy;
     };
     refreshQuestionTools();
+    initialPoints.replaceChildren("△の初期値", initialPartial, "点");
 
-    const questionNavigation = el("div", { class: "grade-actions" }, previous, picker, next);
-    const partialSettings = el("div", { class: "grade-actions" }, el("label", {}, "部分点の初期値　", initialPartial, " 点"),
-      el("span", { class: "muted" }, "△を付けるときの初期値です。"));
-    const questionPanel = el("section", { class: "panel grade-layout" },
-      el("div", { class: "grade-question" },
-        el("div", { class: "grade-facts" }, el("h2", {}, label),
-          el("span", { class: "badge" }, `${index + 1} / ${questions.length}`),
-          el("strong", {}, `${max}点`), question.criterion || "観点未設定"),
-        questionTools ? null : questionNavigation),
-      el("div", { class: "grade-model" }, el("strong", {}, "模範解答　"), question.answer || "未設定"),
-      questionTools ? null : partialSettings);
-    if (questionTools) questionTools.replaceChildren(questionNavigation, partialSettings);
     const cards = el("section", { class: "grade-grid", "aria-label": "設問の答案一覧" });
+    currentCards = cards;
+    applyGridColumns();
     markViews = [];
     cropLabels = [];
-    editor.replaceChildren(questionPanel, cards);
-    const focusTarget = { previous, picker, next }[focus];
-    if (focusTarget) (focusTarget.disabled ? picker : focusTarget).focus();
-
+    answerPanel.setAttribute("aria-labelledby", "alpha-grade-tab-" + (index + 1));
+    answerPanel.replaceChildren(cards);
+    revealActiveTab(focus);
     const pageIndex = questionPage(question);
     const focusableCards = [];
     for (const [rowIndex, row] of cohort.rows.entries()) {
       const card = el("article", { class: "grade-card", tabindex: -1 });
       card.addEventListener("focusin", () => { selectedRow = rowIndex; });
       focusableCards.push(card);
-      const status = el("span", { class: "grade-mark", "aria-live": "polite" });
-      const student = el("div", { class: "grade-student" }, el("strong", {}, rosterName(row)), status);
+      const status = el("span", { class: "grade-card-mark", "aria-live": "polite" });
+      const cardTools = el("div", { class: "grade-card-tools" }, status);
+      const student = el("div", { class: "grade-card-head" }, el("strong", {}, rosterName(row)), cardTools);
       const page = row.pages?.[pageIndex];
       const usable = !row.absent && row.confirmed && page;
 
       if (!usable) {
+        card.dataset.state = row.absent ? "absent" : "unavailable";
         status.textContent = row.absent ? "欠席" : "採点待ち";
         const reason = row.absent ? "欠席" : row.confirmed ? "このページの答案がありません" : "答案の割り当てを確認してください";
         card.append(student, el("div", { class: "grade-crop" }, reason));
@@ -489,36 +549,66 @@ export function renderGrade(ctx, sessionId, classId) {
         continue;
       }
 
-      const crop = makeButton(el, "答案を読み込み中…", () => {
+      function usePalette() {
         if (pen) applyMark(paletteStroke(row.grades?.[question.id], pen));
         else openPaper();
-      }, { class: "grade-crop" });
+      }
+      const crop = makeButton(el, "答案を読み込み中…", usePalette, { class: "grade-crop" });
+      card.addEventListener("click", event => {
+        if (!event.target.closest?.("button, input, select, textarea, a")) usePalette();
+      });
       cropLabels.push(labelCrop);
-      const annotation = makeButton(el, "全体・注釈", openPaper);
-      const partialPoints = numberField(el, max, defaultPoints(), `${rosterName(row)}の部分点`);
-      const pointsField = el("label", {}, partialPoints, " 点");
-      const gradeButtons = new Map(Object.keys(marks).map(mark => [mark, gradingMarkButton(el, mark, () => applyMark(mark))]));
-      const clear = makeButton(el, "未採点に戻す", () => applyMark(""));
-      partialPoints.addEventListener("change", () => {
+      const annotation = makeButton(el, el("span", { class: "grade-card-zoom-icon", "aria-hidden": "true" }), openPaper, {
+        class: "grade-card-zoom", "aria-label": rosterName(row) + "の答案全体を開く", title: "答案全体・注釈",
+      });
+      cardTools.append(annotation);
+      const symbol = el("span", { class: "grade-card-symbol" });
+      const partialPoints = numberField(el, max, defaultPoints(), rosterName(row) + "の部分点", {
+        class: "grade-points grade-card-points", inputmode: "decimal",
+      });
+      let pointsEditing = false;
+      const pointButton = makeButton(el, "", () => {
+        if (paletteBusy || row.grades?.[question.id]?.mark !== "partial") return;
+        pointsEditing = true;
+        showMark();
+        partialPoints.focus({ preventScroll: true });
+        partialPoints.select();
+      }, { class: "grade-card-points" });
+      status.append(symbol, pointButton, partialPoints);
+
+      function finishPointEdit(accept, focus = false) {
+        if (!pointsEditing) return;
         const value = enteredPoints(partialPoints, max);
-        if (value === null) {
-          partialPoints.value = row.grades?.[question.id]?.points ?? defaultPoints();
-          ctx.message(`部分点は0〜${max}点で入力してください。`, true);
+        pointsEditing = false;
+        if (accept && value !== null && !paletteBusy) applyMark("partial", value);
+        else {
+          showMark();
+          if (accept && value === null) ctx.message(`部分点は0〜${max}点で入力してください。`, true);
+        }
+        if (focus && !pointButton.hidden) pointButton.focus({ preventScroll: true });
+      }
+      partialPoints.addEventListener("change", () => finishPointEdit(true));
+      partialPoints.addEventListener("blur", () => finishPointEdit(true));
+      partialPoints.addEventListener("keydown", event => {
+        if (event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation?.();
+        finishPointEdit(event.key === "Enter", true);
+      });
+      card.addEventListener("keydown", event => {
+        if ((event.target !== card && event.target !== crop) || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.target === card && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          if (!event.repeat) usePalette();
           return;
         }
-        applyMark("partial", value);
-      });
-
-      card.addEventListener("keydown", event => {
-        if (event.target !== card || event.altKey || event.ctrlKey || event.metaKey) return;
         const mark = { "1": "ok", "2": "ng", "3": "partial", "0": "" }[event.key];
         if (mark === undefined) return;
         event.preventDefault();
         applyMark(mark);
       });
 
-      const controls = el("div", { class: "grade-controls" }, ...gradeButtons.values(), pointsField, clear);
-      card.append(student, crop, controls, el("div", { class: "grade-actions" }, annotation));
+      card.append(student, crop);
       cards.append(card);
       markViews.push(showMark);
       showMark();
@@ -543,13 +633,20 @@ export function renderGrade(ctx, sessionId, classId) {
         const grade = row.grades?.[question.id];
         const mark = hasMark(grade) ? grade.mark : "";
         const noteCount = grade?.notes?.length ?? 0;
+        const partial = mark === "partial";
+        const points = partial ? awarded(grade, max) : null;
         card.dataset.mark = mark;
-        status.textContent = mark ? `${marks[mark].symbol} ${awarded(grade, max)} / ${max}点` : "未採点";
-        pointsField.hidden = mark !== "partial";
-        partialPoints.value = mark === "partial" ? awarded(grade, max) : defaultPoints();
-        clear.disabled = !mark;
-        annotation.textContent = noteCount ? `全体・注釈 ${noteCount}件` : "全体・注釈";
-        for (const [value, button] of gradeButtons) button.setAttribute("aria-pressed", String(mark === value));
+        symbol.textContent = marks[mark]?.symbol ?? "";
+        if (!partial || paletteBusy) pointsEditing = false;
+        status.hidden = !mark;
+        pointButton.textContent = partial ? String(points) : "";
+        pointButton.setAttribute("aria-label", `${rosterName(row)}の部分点 ${points ?? 0}点を変更`);
+        pointButton.hidden = !partial || pointsEditing;
+        pointButton.disabled = paletteBusy;
+        partialPoints.hidden = !partial || !pointsEditing;
+        if (!pointsEditing || !partialPoints.value) partialPoints.value = points ?? defaultPoints();
+        annotation.title = noteCount ? `答案全体・注釈（${noteCount}件）` : "答案全体・注釈";
+        annotation.disabled = paletteBusy;
       }
 
       function applyMark(mark, points = row.grades?.[question.id]?.mark === "partial" ? row.grades[question.id].points : defaultPoints()) {
@@ -574,8 +671,7 @@ export function renderGrade(ctx, sessionId, classId) {
     if (!cohort.rows.length) cards.append(el("p", { class: "notice" }, "このクラスには児童が登録されていません。"));
     else {
       const shortcuts = el("p", { class: "muted" }, "選択した答案を 1 ○・2 ×・3 △・0 未採点で採点し、↑↓で児童を移動できます。");
-      const keyboardTools = questionTools || editor;
-      keyboardTools.append(el("div", { class: "grade-actions" }, shortcuts,
+      keyboardTools.replaceChildren(el("div", { class: "grade-actions" }, shortcuts,
         makeButton(el, "答案をキーボードで選択", () => focusableCards[selectedRow]?.focus())));
     }
     refreshPalette();
