@@ -188,6 +188,100 @@ test("comments near the right and bottom edges stay within the original answer s
   });
 });
 
+function annotationCanvas() {
+  const calls = [];
+  const stack = [];
+  const drawing = { font: "12px sans-serif", lineWidth: 7, fillStyle: "black", strokeStyle: "blue", lineDash: [] };
+  for (const method of ["beginPath", "rect", "clip", "moveTo", "lineTo", "fillRect", "strokeRect", "drawImage"]) {
+    drawing[method] = (...args) => calls.push([method, ...args]);
+  }
+  drawing.measureText = (text) => ({width: [...text].length * Number.parseFloat(drawing.font.match(/[\d.]+(?=px)/u)[0])});
+  drawing.setLineDash = (dash) => { drawing.lineDash = dash; };
+  drawing.fillText = (text, x, y) => calls.push(["text", text, x, y, drawing.font, drawing.fillStyle]);
+  drawing.stroke = () => calls.push(["stroke", drawing.lineWidth, drawing.lineDash, drawing.strokeStyle]);
+  drawing.save = () => stack.push(Object.fromEntries(["font", "lineWidth", "lineDash", "fillStyle", "strokeStyle",
+    "lineCap", "lineJoin", "textAlign", "textBaseline"].map((key) => [key, drawing[key]])));
+  drawing.restore = () => Object.assign(drawing, stack.pop());
+  return {drawing, calls, stack};
+}
+
+test("answer annotations keep endpoints on the paper and draw real diagonal waves and dashed strokes", async () => {
+  const {drawAnswerAnnotation} = await import("../alpha-annotations.mjs");
+  const {drawing, calls, stack} = annotationCanvas();
+  const bounds = {x: 50, y: 30, width: 200, height: 300};
+  const line = {kind: "line", x: .1, y: .1, x2: .8, y2: .8};
+  drawAnswerAnnotation(drawing, line, bounds);
+  drawAnswerAnnotation(drawing, {...line, style: "wave", thickness: "thin"}, bounds);
+  drawAnswerAnnotation(drawing, {...line, style: "dashed", thickness: "thick"}, bounds);
+  const strokes = calls.filter(([name]) => name === "stroke");
+  assert.equal(strokes.length, 3);
+  assert.deepEqual(strokes.map((stroke) => stroke[3]), ["#cc1028", "#cc1028", "#cc1028"]);
+  assert.deepEqual(strokes.slice(0, 2).map((stroke) => stroke[2]), [[], []]);
+  assert.ok(strokes[2][2].length === 2 && strokes[2][2].every((value) => value > 0));
+  assert.ok(strokes[1][1] < strokes[0][1] && strokes[2][1] > strokes[0][1]);
+  assert.deepEqual(calls.filter(([name]) => name === "moveTo"), Array(3).fill(["moveTo", 70, 60]));
+  const endpoints = calls.filter(([name]) => name === "lineTo");
+  assert.deepEqual(endpoints.at(-1), ["lineTo", 210, 270]);
+  assert.ok(endpoints.slice(1, -2).some(([, x, y]) => Math.abs(140 * (y - 60) - 210 * (x - 70)) > 1));
+  assert.equal(drawing.lineWidth, 7);
+  assert.deepEqual(drawing.lineDash, []);
+  assert.equal(drawing.strokeStyle, "blue");
+  assert.equal(stack.length, 0);
+});
+
+test("multiline Japanese boxed comments wrap and stay visible at the lower right with three font sizes", async () => {
+  const {drawAnswerAnnotation} = await import("../alpha-annotations.mjs");
+  const {drawing, calls} = annotationCanvas();
+  const bounds = {x: 50, y: 30, width: 200, height: 280};
+  const note = {kind: "text", x: .995, y: .998, text: "ひとつずつ確認しましょう。\n" + "練習してみよう".repeat(7)};
+  drawAnswerAnnotation(drawing, note, bounds);
+  assert.equal(calls.some(([method]) => method === "strokeRect"), false);
+  const mediumSize = Number.parseFloat(calls.find(([method]) => method === "text")[4].match(/[\d.]+(?=px)/u)[0]);
+  calls.length = 0;
+  drawAnswerAnnotation(drawing, {...note, size: "small", box: true}, bounds);
+  const smallSize = Number.parseFloat(calls.find(([method]) => method === "text")[4].match(/[\d.]+(?=px)/u)[0]);
+  calls.length = 0;
+  drawAnswerAnnotation(drawing, {...note, size: "large", box: true}, bounds);
+  const sentenceLines = calls.filter(([method]) => method === "text");
+  const largeSize = Number.parseFloat(sentenceLines[0][4].match(/[\d.]+(?=px)/u)[0]);
+  assert.ok(smallSize < mediumSize && mediumSize < largeSize);
+  assert.ok(sentenceLines.length > 2);
+  assert.equal(sentenceLines.map(([, text]) => text).join(""), note.text.replace("\n", ""));
+  const [, x, y, width, height] = calls.find(([method]) => method === "strokeRect");
+  assert.ok(x > bounds.x && y > bounds.y && x + width < bounds.x + bounds.width && y + height < bounds.y + bounds.height);
+  assert.ok(sentenceLines.every(([, text, right, top]) => right < x + width && right - [...text].length * largeSize > x && top >= y));
+  assert.equal(drawing.font, "12px sans-serif");
+});
+
+test("return compositor uses the same annotation styles on an offset answer paper", async () => {
+  const {renderReturnPage} = await moduleUnderTest();
+  const {drawing, calls} = annotationCanvas();
+  const original = globalThis.document;
+  globalThis.document = {createElement: () => ({getContext: () => drawing})};
+  try {
+    const testPaper = {width: 200, height: 300};
+    const question = {kind: "answer", id: "styled", page: 0, x: .2, y: .2, w: .2, h: .2};
+    const row = {pages: [testPaper], grades: {styled: {notes: [
+      {kind: "line", x: .2, y: .5, x2: .8, y2: .5, style: "dashed", thickness: "thick"},
+      {kind: "text", x: .9, y: .94, text: "見直し", size: "small", box: true},
+      {kind: "line", x: .2, y: .6, x2: .8, y2: .6},
+      {kind: "text", x: .2, y: .7, text: "以前の注釈"},
+    ]}}};
+    await renderReturnPage({media: {canvas: async () => ({...testPaper})}}, {template: {regions: [question]}},
+      {kind: "test", widthMm: 300, heightMm: 220, row, cohort: {}, pages: [0]});
+    const [dashed, legacy] = calls.filter(([method]) => method === "stroke");
+    assert.equal(dashed[2].length, 2);
+    assert.deepEqual(legacy, ["stroke", 0.35 * 8, [], "#cc1028"]);
+    assert.equal(calls.filter(([method]) => method === "strokeRect").length, 1);
+    assert.match(calls.find(([, text]) => text === "以前の注釈")[4], /\b20\.8px\b/u);
+    const [, left, top, width, height] = calls.find(([method]) => method === "rect");
+    const [, x, y] = calls.find(([method]) => method === "moveTo");
+    assert.ok(left > 0 && x > left && x < left + width && y > top && y < top + height);
+  } finally {
+    globalThis.document = original;
+  }
+});
+
 test("registered practice uses the custom term and respects a disabled question", async () => {
   const {practiceItems} = await moduleUnderTest();
   const registered = {...template, regions: [

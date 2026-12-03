@@ -1,7 +1,10 @@
 import {practiceModelSource, validPageRect} from "./alpha-import.mjs";
 import {questionRegions, studentResult} from "./alpha-grading.mjs";
+import {drawAnswerAnnotation} from "./alpha-annotations.mjs";
 
 import {pageSize} from "./alpha-media.mjs";
+
+export {noteTextAnchor} from "./alpha-annotations.mjs";
 
 const paperSizes = {
   A3: [297, 420],
@@ -487,46 +490,6 @@ function drawMark(drawing, mark, image, rect, density) {
   drawing.restore();
 }
 
-export function noteTextAnchor(placement, note) {
-  const right = Number(note.x) > 0.72;
-  const fraction = right ? Number(note.x) : 1 - Number(note.x);
-  return {align: right ? "right" : "left", bottom: Number(note.y) > 0.94, width: fraction * placement.w};
-}
-
-function drawNotes(drawing, placement, notes, density) {
-  drawing.save();
-  drawing.fillStyle = "#ad0718";
-  drawing.strokeStyle = "#cc1028";
-  drawing.lineCap = "round";
-  drawing.lineWidth = Math.max(1, 0.35 * density);
-  drawing.font = "600 " + (2.6 * density) + "px " + printFont;
-  drawing.textBaseline = "top";
-  for (const note of notes) {
-    const x = placement.x + Number(note.x) * placement.w;
-    const y = placement.y + Number(note.y) * placement.h;
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    if (note.kind === "line") {
-      const x2 = placement.x + Number(note.x2) * placement.w;
-      const y2 = placement.y + Number(note.y2) * placement.h;
-      if (!Number.isFinite(x2) || !Number.isFinite(y2)) continue;
-      drawing.beginPath();
-      drawing.moveTo(x, y);
-      drawing.lineTo(x2, y2);
-      drawing.stroke();
-    } else if (note.kind === "text") {
-      const anchor = noteTextAnchor(placement, note);
-      const available = anchor.width - density * 0.5;
-      if (available <= 0) continue;
-      drawing.textAlign = anchor.align;
-      const lines = wrapLines(drawing, [String(note.text ?? "")], available);
-      const step = 3 * density;
-      const firstY = anchor.bottom ? Math.max(placement.y, y - step * lines.length) : y;
-      lines.forEach((line, index) => drawing.fillText(line, x, firstY + step * index, available));
-    }
-  }
-  drawing.restore();
-}
-
 function drawScore(drawing, rect, score, density) {
   drawing.save();
   clipTo(drawing, rect);
@@ -786,6 +749,7 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
   for (const [sourceIndex, source] of sources.entries()) {
     const pageIndex = pages[sourceIndex];
     const placement = placements[sourceIndex];
+    const annotationBounds = {x: placement.x, y: placement.y, width: placement.w, height: placement.h, legacyDensity: density};
     drawing.save();
     clipTo(drawing, placement);
     drawing.drawImage(source, placement.x, placement.y, placement.w, placement.h);
@@ -796,7 +760,7 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
       if (region.kind === "answer") {
         const grade = row.grades?.[region.id];
         if (resultMarks.has(grade?.mark)) drawMark(drawing, grade.mark, images[grade.mark], rect, density);
-        if (grade?.notes?.length) drawNotes(drawing, placement, grade.notes, density);
+        for (const note of grade?.notes ?? []) drawAnswerAnnotation(drawing, note, annotationBounds);
       } else if (region.kind === "score") {
         drawScore(drawing, rect, scoreForRegion(template, row, region).points, density);
       } else if (region === model) {

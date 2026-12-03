@@ -135,6 +135,81 @@ test("keeps valid small fractional scores when adding points", () => {
   assert.equal(result.max, 0.000000003);
 });
 
+test("answer paper zooms independently and stores styled marks, multiline boxes and size changes", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const legacy = { kind: "text", x: .6, y: .7, text: "以前の注釈" };
+  const input = { written: { points: 0, notes: [legacy] } };
+  const { root, row, byClass } = gradeView(renderGrade, { grades: input });
+  await byClass("grade-card-zoom", "button").fire("click");
+  const dialog = byClass("grade-dialog");
+  const attr = (key, value) => dialog.find(node => Object.hasOwn(node.attrs, key)
+    && (value === undefined || node.attrs[key] === value));
+  const toolbar = byClass("grade-paper-header");
+  const slider = attr("data-alpha-answer-zoom");
+  const sheet = byClass("grade-paper-sheet");
+  assert.equal(toolbar.find(node => node === slider), slider);
+  assert.equal(toolbar.find(node => node === sheet), null);
+  assert.equal(Number(slider.value), 100);
+  slider.value = "175";
+  await slider.fire("input");
+  assert.equal(sheet.style.width, "175%");
+  assert.equal(attr("data-alpha-answer-zoom-value").textContent, "175%");
+
+  const drawing = attr("data-alpha-annotation-mode", "line");
+  const textMode = attr("data-alpha-annotation-mode", "text");
+  const viewMode = attr("data-alpha-annotation-mode", "view");
+  const canvas = dialog.find(node => node.tag === "canvas");
+  canvas.getBoundingClientRect = () => ({ left: -100, top: 40, width: 400, height: 300 });
+  const pointer = { button: 0, pointerId: 1, isPrimary: true, pointerType: "touch" };
+  const place = async (start, end = start) => {
+    await canvas.fire("pointerdown", { ...pointer, clientX: start[0], clientY: start[1] });
+    await canvas.fire("pointerup", { ...pointer, clientX: end[0], clientY: end[1] });
+  };
+  await place([0, 100], [100, 130]);
+  assert.deepEqual(row.grades.written.notes, [legacy]);
+
+  await drawing.fire("click");
+  const style = attr("data-alpha-annotation-line-style");
+  const thickness = attr("data-alpha-annotation-line-thickness");
+  style.value = "wave";
+  thickness.value = "thick";
+  await style.fire("change");
+  await thickness.fire("change");
+  await place([0, 100], [100, 130]);
+  assert.deepEqual(row.grades.written.notes[1], {
+    kind: "line", x: .25, y: .2, x2: .5, y2: .3, style: "wave", thickness: "thick",
+  });
+  await canvas.fire("pointerdown", { ...pointer, clientX: 0, clientY: 100 });
+  await canvas.fire("pointerdown", { ...pointer, pointerId: 2, isPrimary: false, clientX: 50, clientY: 150 });
+  await canvas.fire("pointerup", { ...pointer, clientX: 100, clientY: 130 });
+  assert.equal(row.grades.written.notes.length, 2);
+
+  await textMode.fire("click");
+  const text = attr("data-alpha-annotation-text");
+  assert.equal(text.tag, "textarea");
+  text.value = "一行目\n二行目";
+  const size = attr("data-alpha-annotation-text-size");
+  size.value = "large";
+  await size.fire("change");
+  await place([20, 130]);
+  assert.deepEqual(row.grades.written.notes[2], { kind: "text", x: .3, y: .3, text: "一行目\n二行目", size: "large", box: true });
+  assert.equal(viewMode.attrs["aria-pressed"], "true");
+  assert.equal(canvas.style.touchAction, "auto");
+
+  const third = attr("data-alpha-annotation-index", "2");
+  const noteSize = third.find(node => Object.hasOwn(node.attrs, "data-alpha-annotation-note-size"));
+  noteSize.value = "small";
+  await noteSize.fire("change");
+  assert.equal(row.grades.written.notes[2].size, "small");
+  assert.deepEqual(row.grades.written.notes[0], legacy);
+
+  await attr("data-alpha-answer-page", "1").fire("click");
+  assert.equal(drawing.disabled, true);
+  assert.equal(textMode.disabled, true);
+  assert.equal(slider.value, "175");
+  assert.equal(root.find(node => node.attrs.id === "alpha-grade-answers").attrs["aria-labelledby"], "alpha-grade-tab-1");
+});
+
 test("the palette toggles only the current matching pen mark and replaces a different mark", async () => {
   const { paletteStroke } = await import("../alpha-grading.mjs");
   assert.equal(paletteStroke(undefined, "ok"), "ok");
@@ -183,6 +258,13 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, ad
     getBoundingClientRect() { return { width: 300, height: 100, top: 80, left: 892, right: 1192 }; }
     focus() { ownerDocument.activeElement = this; }
     select() {}
+    showModal() { this.open = true; }
+    setPointerCapture() {}
+    getContext() {
+      return new Proxy({ measureText: text => ({ width: text.length * 10 }) }, {
+        get: (target, key) => target[key] ?? (() => {}),
+      });
+    }
     async fire(event, extras = {}) { await this.handlers[event]?.({ target: this, preventDefault() {}, ...extras }); }
     find(match) {
       if (match(this)) return this;
@@ -200,7 +282,7 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, ad
     cohorts: [{ classId: "class", name: "1組", rows: [row, ...additionalRows] }, ...cohorts] };
   const root = el("main", {});
   const render = (classIds) => renderGrade({
-    root, el, state: { sessions: [session] }, save, go, message, media: { crop: async () => el("canvas", {}) },
+    root, el, state: { sessions: [session] }, save, go, message, media: { crop: async () => el("canvas", {}), canvas: async () => ({ width: 2000, height: 1000 }) },
   }, "session", classIds);
   render(selection);
   return { root, row, session, render, byLabel: (label) => root.find(node => node.attrs["aria-label"] === label),

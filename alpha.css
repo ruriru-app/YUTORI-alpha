@@ -277,12 +277,56 @@ input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearan
 .grade-crop {display:grid;place-items:center;width:100%;min-height:2.65rem;background:#fff;padding:.16rem;overflow:hidden;border-radius:6px}
 .grade-crop canvas {display:block;width:auto;height:auto;max-height:clamp(6.75rem,18vh,11rem);object-fit:contain}
 .grade-points {font-variant-numeric:tabular-nums}
-.grade-dialog {max-width:min(68rem,calc(100% - 2rem));width:100%;max-height:calc(100vh - 2rem);overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);color:var(--ink)}
+.grade-dialog {
+  width:min(68rem,calc(100% - 2rem));height:min(64rem,calc(100dvh - 2rem));
+  max-width:none;max-height:none;padding:0;overflow:hidden;
+  border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);color:var(--ink)
+}
 .grade-dialog::backdrop {background:#2c211e80}
-.grade-paper {min-width:0}
-.grade-paper canvas {width:100%;height:auto;display:block}
-.grade-note {display:flex;gap:.45rem;align-items:center;flex-wrap:wrap}
-.grade-text {max-width:30rem}
+.grade-paper-dialog {display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-width:0;min-height:0}
+.grade-paper-header {display:grid;gap:.48rem;min-width:0;padding:.65rem .85rem;border-bottom:1px solid var(--line)}
+.grade-paper-header .grade-question {align-items:center;gap:.4rem}
+.grade-paper-header h2 {overflow-wrap:anywhere}
+.grade-paper-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:.42rem .65rem;min-width:0}
+.grade-paper-toolbar .grade-actions {gap:.35rem}
+.grade-paper-toolbar button {padding:.38rem .58rem;min-height:2.15rem}
+.grade-paper-toolbar [aria-pressed="true"] {background:var(--accent-light);border-color:var(--accent-dark);color:var(--accent-dark)}
+.grade-paper-modes {padding-inline-start:.65rem;border-inline-start:1px solid var(--line)}
+.grade-paper-zoom {display:flex;align-items:center;gap:.42rem;min-width:0;margin-inline-start:auto;white-space:nowrap;font-size:.83rem}
+.grade-paper-zoom input[type="range"] {width:clamp(4.6rem,13vw,10rem);min-height:2.15rem;margin:0;padding:0;accent-color:var(--accent-dark)}
+.grade-paper-zoom output {min-width:2.6rem;text-align:end;font-variant-numeric:tabular-nums}
+.grade-paper-options {display:grid;gap:.42rem;min-width:0}
+.grade-annotation-options {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .7rem;min-width:0}
+.grade-paper-options label,.grade-note label {display:inline-flex;align-items:center;gap:.35rem;font-size:.83rem}
+.grade-paper-options select,.grade-note select {min-height:2rem;padding:.3rem .36rem;font-size:.83rem}
+.grade-dialog-content {grid-template: minmax(0,1fr) / minmax(0,1fr);gap:0;min-height:0}
+.grade-dialog-content:has(> .grade-paper-notes:not([hidden])) {grid-template-columns:minmax(0,1fr) minmax(13rem,23%)}
+.grade-paper {
+  min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;
+  padding:.65rem;background:var(--background);scrollbar-gutter:stable;
+  scrollbar-color:#a8c7e8 transparent;
+}
+.grade-paper-sheet {margin-inline:auto;background:var(--paper);box-shadow:0 0 0 1px var(--line)}
+.grade-paper-sheet canvas {display:block;width:100%;height:auto;max-width:none}
+.grade-paper-notes {display:grid;align-content:start;gap:.45rem;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:.65rem;border-inline-start:1px solid var(--line)}
+.grade-paper-notes > .muted {font-size:.81rem}
+.grade-paper-notes .grade-notes {gap:.5rem}
+.grade-note {display:flex;gap:.35rem;align-items:center;flex-wrap:wrap;padding:.5rem;border:1px solid var(--line);border-radius:8px}
+.grade-note .grade-actions {gap:.3rem}
+.grade-note button {min-height:2rem;padding:.27rem .42rem;font-size:.79rem}
+.grade-text,.grade-note textarea {min-height:2.65rem;max-height:8rem;font-size:.88rem}
+.grade-paper-options .grade-text {flex:1 1 13rem;max-width:min(30rem,100%);max-height:18dvh}
+@media (max-width:760px) {
+  .grade-dialog {width:calc(100% - .8rem);height:calc(100dvh - .8rem);border-radius:10px}
+  .grade-paper-header,.grade-paper {padding:.45rem}
+  .grade-paper-toolbar {gap:.26rem .42rem}
+  .grade-paper-toolbar .grade-actions {gap:.25rem}
+  .grade-paper-toolbar button {padding:.32rem .4rem;font-size:.83rem}
+  .grade-paper-modes {padding-inline-start:.42rem}
+  .grade-paper-zoom {margin-inline-start:0}
+  .grade-dialog-content:has(> .grade-paper-notes:not([hidden])) {grid-template:minmax(0,1fr) minmax(0,auto) / minmax(0,1fr)}
+  .grade-paper-notes {max-height:min(24dvh,11rem);padding:.45rem;border-inline-start:0;border-top:1px solid var(--line)}
+}
 .grade-actions button[aria-pressed=true],.grade-controls button[aria-pressed=true] {background:var(--accent-light);border-color:var(--accent-dark);color:var(--accent-dark)}
 
 @container (width < 19.75rem) {
