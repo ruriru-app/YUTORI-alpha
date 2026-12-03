@@ -215,6 +215,32 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.match(practicePdf,/^%PDF/);
     assert.match(practicePdf,/\/Count 4\b/);
     assert.equal(await evaluate("(async()=>{ const pdf=capture.filter(blob=>blob.type==='application/pdf')[1]; const file=new File([pdf],'retained.pdf',{type:'application/pdf'}); const media=await import('/alpha-media.mjs'); const pages=await media.readPdf(file); return pages.length===4 && pages.every(page=>page.sourcePdf===pages[0].sourcePdf) && pages[0].sourcePdf.name==='retained.pdf' && pages[0].sourcePdf.dataUrl.startsWith('data:application/pdf;base64,'); })()"), true);
+    await evaluate("(async()=>{ const {openStore}=await import('/alpha-store.mjs'); const fixture=await openStore(); const state=fixture.state; const original=state.sessions[0]; original.createdAt='2026-12-02T02:00:00.000Z'; const duplicate=structuredClone(original); duplicate.id='duplicate-session'; duplicate.createdAt='2026-12-02T03:00:00.000Z'; state.sessions.push(duplicate); state.classes.push({id:'retained-class',name:'架空の1組',school:'サンプル小学校',grade:'6',students:[{id:'s1',no:'1',name:'青木 海'}]}); await fixture.save(state); })()");
+    await cdp.call('Page.reload');
+    await waitText('漢字まとめ');
+    await click('採点');
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-alpha-grade-session] time')].map(el=>el.dateTime)"),
+      ['2026-12-02T03:00:00.000Z','2026-12-02T02:00:00.000Z']);
+
+    await evaluate("window.confirm=text=>{window.deletePrompt=text;return false;}; document.querySelector('[data-alpha-delete-session=duplicate-session]').click();");
+    assert.match(await evaluate("window.deletePrompt"), /漢字まとめ[\s\S]*作成日時[\s\S]*答案・点数・注釈[\s\S]*個票・成績処理用CSV/);
+    assert.equal(await evaluate("document.querySelectorAll('[data-alpha-delete-session]').length"),2);
+    await evaluate("(async()=>{const {openStore}=await import('/alpha-store.mjs'); const newer=await openStore(); await newer.save(newer.state);})()");
+    await evaluate("window.confirm=()=>true; document.querySelector('[data-alpha-delete-session=duplicate-session]').click();");
+    await until(()=>evaluate("document.querySelector('#site-toast').textContent.includes('採点記録を削除できませんでした')"),'failed deletion stays recoverable');
+    assert.equal(await evaluate("document.querySelectorAll('[data-alpha-delete-session]').length"),2);
+
+    await cdp.call('Page.reload');
+    await waitText('漢字まとめ');
+    await click('採点');
+    await setSelect('年度','2026');
+    await evaluate("window.confirm=()=>true; document.querySelector('[data-alpha-delete-session=duplicate-session]').click();");
+    await until(()=>evaluate("!document.querySelector('[data-alpha-delete-session=duplicate-session]')"),'selected assessment deleted');
+    assert.deepEqual(await evaluate("(async()=>{const {openStore}=await import('/alpha-store.mjs'); const {state}=await openStore(); return {sessions:state.sessions.map(s=>s.id), originals:state.templates.map(t=>t.id), classes:state.classes.map(c=>c.id), preserved:state.sessions[0].cohorts[0].rows[0].pages[0].dataUrl.startsWith('data:image/'), year:[...document.querySelectorAll('.workspace-sidebar label')].find(el=>el.querySelector('span')?.textContent==='年度').querySelector('select').value};})()"),
+      {sessions:['session'], originals:['template','other-template'], classes:['retained-class'], preserved:true, year:'2026'});
+    await click('個票出力');
+    await waitText('返却用PDFを作成');
+    assert.equal(await evaluate("[...document.querySelectorAll('#workspace button')].filter(b=>b.textContent==='返却用PDFを作成').length"),1);
     await until(()=>evaluate('Boolean(navigator.serviceWorker.controller)'), 'offline cache');
     await cdp.call('Network.enable');
     await cdp.call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});

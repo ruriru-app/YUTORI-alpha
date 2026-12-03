@@ -7,9 +7,9 @@ function gradingColumns(value) {
 }
 
 const marks = {
-  ok: { symbol: "○", label: "正解", asset: "grade-circle-hand.svg" },
-  ng: { symbol: "×", label: "不正解", asset: "grade-cross-hand.svg" },
-  partial: { symbol: "△", label: "部分点", asset: "grade-triangle-hand.svg" },
+  ok: { symbol: "○", label: "正解" },
+  ng: { symbol: "×", label: "不正解" },
+  partial: { symbol: "△", label: "部分点" },
 };
 
 export function questionRegions(template) {
@@ -162,7 +162,11 @@ function attachPaletteDrag(palette, handle) {
 
   function move(left, top, persist) {
     const size = palette.getBoundingClientRect();
-    const bounds = { width: viewport.innerWidth, height: viewport.innerHeight, headerBottom: headerBottom() };
+    const bounds = {
+      width: doc.documentElement.clientWidth || viewport.innerWidth,
+      height: viewport.innerHeight,
+      headerBottom: headerBottom() + handle.offsetHeight,
+    };
     const position = boundPalettePosition({ left, top }, size, bounds);
     place(position, persist);
     return position;
@@ -212,22 +216,14 @@ function attachPaletteDrag(palette, handle) {
   }
 }
 
-function gradingMarkButton(el, mark, apply, attrs = {}) {
-  const info = marks[mark];
-  const image = el("img", { src: new URL("./assets/" + info.asset, import.meta.url).href, alt: "", width: 23, height: 23 });
-  const button = makeButton(el, image, apply, { "aria-label": info.label, title: info.label, ...attrs });
-  image.addEventListener("error", () => button.replaceChildren(info.symbol), { once: true });
-  return button;
-}
-
 function createGradingPalette(el, choosePen, fill, undo) {
   const settings = loadPaletteSettings();
   const handle = makeButton(el, "移動 ⋮⋮", () => {}, {
     class: "alpha-grade-palette-grip", "data-alpha-palette-drag": "",
     "aria-label": "採点パレットを移動", title: "ドラッグまたは矢印キーで移動",
   });
-  const markButtons = Object.keys(marks).map(mark => [mark, gradingMarkButton(el, mark, () => choosePen(mark), {
-    class: "alpha-grade-palette-mark", "data-alpha-palette-mark": mark,
+  const markButtons = Object.keys(marks).map(mark => [mark, makeButton(el, marks[mark].symbol, () => choosePen(mark), {
+    "data-alpha-palette-mark": mark,
     "aria-label": marks[mark].label + "のペンを選択", title: marks[mark].label + "のペンを選択",
   })]);
   const fillButtons = ["ok", "ng"].map(mark => makeButton(el, "残りを" + marks[mark].symbol, () => fill(mark), {
@@ -235,21 +231,33 @@ function createGradingPalette(el, choosePen, fill, undo) {
   }));
   const clear = makeButton(el, "ペンを解除", () => choosePen(""), { "data-alpha-palette-clear": "" });
   const undoButton = makeButton(el, "一括を取り消す", undo, { "data-alpha-palette-undo": "" });
+  const extra = el("div", { class: "grade-actions" }, clear, undoButton);
+  const art = el("img", {
+    class: "alpha-grade-palette-art", alt: "", draggable: "false",
+    src: new URL("./assets/grading-palette.svg", import.meta.url).href,
+  });
+  const selections = Object.keys(marks).map(mark => [mark, el("img", {
+    class: "alpha-grade-palette-selection", alt: "", draggable: "false", hidden: true, "data-mark": mark,
+    src: new URL(`./assets/grading-palette-${mark}.svg`, import.meta.url).href,
+  })]);
   const palette = el("aside", {
     class: "alpha-grade-palette", "aria-label": "採点パレット",
     "data-position": settings.position, "data-size": settings.size, "data-direction": settings.direction,
-  }, el("div", { class: "alpha-grade-palette-tools" }, handle, clear, undoButton),
-  el("div", { class: "alpha-grade-palette-actions" },
+  }, handle, el("div", { class: "alpha-grade-palette-actions" }, art, ...selections.map(([, image]) => image),
     el("div", { class: "alpha-grade-palette-pens" }, ...markButtons.map(([, button]) => button)),
     el("div", { class: "alpha-grade-palette-fill" }, ...fillButtons)));
 
   function refresh(pen, canFill, canUndo, busy) {
-    for (const [mark, button] of markButtons) button.setAttribute("aria-pressed", String(pen === mark));
+    for (const [mark, button] of markButtons) {
+      button.setAttribute("aria-pressed", String(pen === mark));
+      button.disabled = busy;
+    }
+    for (const [mark, image] of selections) image.hidden = pen !== mark;
     clear.disabled = !pen || busy;
     for (const button of fillButtons) button.disabled = !canFill || busy;
     undoButton.disabled = !canUndo || busy;
   }
-  return { palette, handle, refresh };
+  return { palette, handle, extra, refresh };
 }
 
 function writePaletteGrade(row, id, grade) {
@@ -286,6 +294,7 @@ export function renderGrade(ctx, sessionId, classId) {
   const editor = el("div", { class: "grade-layout" });
   const questionTools = sidebar && questions.length
     ? el("section", { class: "panel grade-layout", "aria-label": "キーボード操作" }) : null;
+  const tabChecks = questions.map(() => el("span", { class: "grade-tab-check", "aria-hidden": "true", hidden: true }, "✓"));
   const tabButtons = questions.map((_, position) => {
     const tab = makeButton(el, String(position + 1), () => navigate(position, true), {
       id: "alpha-grade-tab-" + (position + 1), class: "grade-tab", role: "tab",
@@ -302,9 +311,11 @@ export function renderGrade(ctx, sessionId, classId) {
       event.preventDefault();
       navigate(destination, true);
     });
+    tab.append(tabChecks[position]);
     return tab;
   });
   const tabs = el("div", { class: "grade-tabs", role: "tablist", "aria-label": "採点する設問" }, ...tabButtons);
+  tabButtons.forEach((_, position) => updateTabCompletion(position));
   const initialPoints = el("label", { class: "grade-initial-points" });
   const columnSelect = el("select", { "aria-label": "横方向の答案数" }, el("option", { value: "" }, "自動"),
     ...Array.from({ length: gradeColumnLimit }, (_, index) => el("option", { value: String(index + 1) }, String(index + 1))));
@@ -339,15 +350,25 @@ export function renderGrade(ctx, sessionId, classId) {
     sidebar ? null : navigation,
     el("h1", {}, `${session.name} · ${cohort.name}`),
     summary,
-    sidebar ? null : completion);
+    sidebar ? null : completion,
+    sidebar ? null : tools?.extra);
   if (sidebar) {
     sidebar.replaceChildren(el("section", { class: "panel grade-layout", "aria-label": "採点の操作" }, navigation, completion));
     if (questionTools) sidebar.append(questionTools);
+    if (tools) sidebar.append(el("section", { class: "panel", "aria-label": "採点パレットの補助操作" }, tools.extra));
   }
   screen.append(header, editor);
   if (tools) screen.append(tools.palette);
   root.replaceChildren(screen);
   if (tools) attachPaletteDrag(tools.palette, tools.handle);
+  const browser = tabs.ownerDocument?.defaultView;
+  if (tabButtons.length && browser?.ResizeObserver) {
+    const tabResize = new browser.ResizeObserver(() => {
+      if (tabs.isConnected) revealActiveTab(false);
+      else tabResize.disconnect();
+    });
+    tabResize.observe(tabs);
+  }
   updateProgress();
 
   if (questions.length) drawQuestion();
@@ -432,7 +453,20 @@ export function renderGrade(ctx, sessionId, classId) {
     ctx.message(entries.length + "人の一括採点を取り消しました。");
   }
 
+  function updateTabCompletion(position) {
+    const question = questions[position];
+    if (!question) return;
+    const students = cohort.rows.filter(row => !row.absent);
+    const page = questionPage(question);
+    const complete = students.length > 0 && students.every(row =>
+      row.confirmed && row.pages?.[page] && hasMark(row.grades?.[question.id]));
+    tabChecks[position].hidden = !complete;
+    tabButtons[position].setAttribute("data-complete", String(complete));
+    tabButtons[position].setAttribute("aria-label", "設問 " + (position + 1) + (complete ? "、採点済み" : "、採点未完了"));
+  }
+
   function updateProgress() {
+    updateTabCompletion(index);
     const current = gradingProgress({ template: session.template, cohorts: [cohort] });
     summary.textContent = `採点済み ${current.complete} / ${cohort.rows.length}人 ・ 採点途中 ${current.partial} ・ 未採点 ${current.ungraded} ・ 答案未確認・不足 ${current.missing} ・ 欠席 ${current.absent}`;
     const progress = session.cohorts.length === 1 ? current : gradingProgress(session);
@@ -471,8 +505,10 @@ export function renderGrade(ctx, sessionId, classId) {
     if (focus) activeTab.focus({ preventScroll: true });
     const selected = activeTab.getBoundingClientRect();
     const viewport = tabs.getBoundingClientRect();
-    if (selected.left < viewport.left) tabs.scrollLeft -= viewport.left - selected.left;
-    else if (selected.right > viewport.right) tabs.scrollLeft += selected.right - viewport.right;
+    const left = viewport.left + (tabs.clientLeft ?? 0);
+    const right = left + (tabs.clientWidth ?? viewport.width);
+    if (selected.left < left) tabs.scrollLeft -= Math.ceil(left - selected.left);
+    else if (selected.right > right) tabs.scrollLeft += Math.ceil(selected.right - right);
   }
 
   function navigate(nextIndex, focus) {
@@ -527,7 +563,6 @@ export function renderGrade(ctx, sessionId, classId) {
     cropLabels = [];
     answerPanel.setAttribute("aria-labelledby", "alpha-grade-tab-" + (index + 1));
     answerPanel.replaceChildren(cards);
-    revealActiveTab(focus);
     const pageIndex = questionPage(question);
     const focusableCards = [];
     for (const [rowIndex, row] of cohort.rows.entries()) {
@@ -684,6 +719,7 @@ export function renderGrade(ctx, sessionId, classId) {
       event.preventDefault();
       neighbor.focus();
     });
+    revealActiveTab(focus);
   }
 }
 

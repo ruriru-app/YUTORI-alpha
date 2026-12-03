@@ -163,7 +163,7 @@ test("the drag bounds leave the palette below the header and inside the viewport
   assert.deepEqual(boundPalettePosition({ left: 900, top: 697 }, { width: 280, height: 112 }, viewport),
     { left: 712, top: 580 });
 });
-function gradeView(renderGrade, { grades = {}, save = async () => {}, active } = {}) {
+function gradeView(renderGrade, { grades = {}, save = async () => {}, active, additionalRows = [] } = {}) {
   const ownerDocument = { defaultView: { innerWidth: 1200, innerHeight: 800 }, querySelector: () => null };
   class GradeNode {
     constructor(tag, attrs = {}, children = []) {
@@ -197,7 +197,7 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active } =
   const el = (tag, attrs, ...children) => new GradeNode(tag, attrs, children);
   const row = { ...structuredClone(submitted), grades, no: 1, name: "架空児童" };
   const session = { id: "session", name: "架空テスト", template, currentQuestions: { class: active },
-    cohorts: [{ classId: "class", name: "1組", rows: [row] }] };
+    cohorts: [{ classId: "class", name: "1組", rows: [row, ...additionalRows] }] };
   const root = el("main", {});
   renderGrade({ root, el, state: { sessions: [session] }, save, message() {}, media: { crop: async () => el("canvas", {}) } },
     "session", "class");
@@ -323,4 +323,32 @@ test("manual grading columns match 1–14, persist across questions, and update 
   assert.equal(nextGrid.style["--grade-chosen-columns"], undefined);
   assert.equal(Object.hasOwn(session, "gradingColumns"), false);
   assert.equal(tab(2).attrs["aria-selected"], "true");
+});
+test("question tabs show completed grading and update through mark, bulk undo and missing answers", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const absent = { no: 2, name: "架空児童2", absent: true, confirmed: false, pages: [null, null] };
+  const { root, row, tab, byClass } = gradeView(renderGrade, { active: "choice",
+    grades: { written: { mark: "ok", points: 4 } }, additionalRows: [absent] });
+  assert.equal(tab(1).attrs["data-complete"], "true");
+  assert.equal(tab(1).children[1].textContent ?? tab(1).children[1].children[0], "✓");
+  assert.equal(tab(1).children[1].hidden, false);
+  assert.match(tab(1).attrs["aria-label"], /採点済み/);
+  assert.equal(tab(2).attrs["data-complete"], "false");
+  assert.equal(tab(2).children[1].hidden, true);
+
+  await root.find(node => node.attrs["data-alpha-palette-fill"] === "ng").fire("click");
+  assert.equal(tab(2).attrs["data-complete"], "true");
+  await root.find(node => Object.hasOwn(node.attrs, "data-alpha-palette-undo")).fire("click");
+  assert.equal(tab(2).attrs["data-complete"], "false");
+  await byClass("grade-crop", "button").fire("click");
+  assert.equal(row.grades.choice.mark, "ok");
+  assert.equal(tab(2).attrs["data-complete"], "true");
+  await byClass("grade-crop", "button").fire("click");
+  assert.equal(tab(2).attrs["data-complete"], "false");
+
+  const missing = { ...structuredClone(submitted), no: 2, name: "架空児童2", pages: [submitted.pages[0], null],
+    grades: { written: { mark: "ok" }, choice: { mark: "ok" } } };
+  const saved = gradeView(renderGrade, { grades: { written: { mark: "ok" }, choice: { mark: "ok" } }, additionalRows: [missing] });
+  assert.equal(saved.tab(1).attrs["data-complete"], "true");
+  assert.equal(saved.tab(2).attrs["data-complete"], "false");
 });
