@@ -1898,6 +1898,141 @@ function paperEditor(ctx, session, cohort, location, actions, sidebar = null) {
   return detail;
 }
 
+function assignmentDragGhost(ctx, paperTile) {
+  const ghost = ctx.el('div', { class: 'alpha-assignment-tile-ghost', 'aria-hidden': 'true' });
+  const source = paperTile.querySelector('.alpha-import-crop canvas');
+  if (source?.width && source.height) {
+    const preview = ctx.el('canvas', { width: source.width, height: source.height });
+    const pen = preview.getContext('2d');
+    if (pen) {
+      pen.drawImage(source, 0, 0);
+      ghost.append(preview);
+      return ghost;
+    }
+  }
+  ghost.textContent = '答案';
+  return ghost;
+}
+
+function createAssignmentDrag(ctx, view, canStart, canDrop, drop) {
+  let drag = null;
+  let ignoreClickFor = null;
+
+  function targetAt(event) {
+    const paperTile = view.ownerDocument.elementFromPoint(event.clientX, event.clientY)?.closest('.alpha-assignment-paper-tile');
+    const row = paperTile?.closest('tr[data-alpha-assignment-row]');
+    const index = Number(row?.getAttribute('data-alpha-assignment-row'));
+    return row && view.contains(paperTile) && canDrop(drag.index, index) ? { paperTile, index } : null;
+  }
+
+  function highlight(target) {
+    const paperTile = target?.paperTile;
+    if (paperTile === drag.target) return;
+    drag.target?.classList.remove('is-drop-target');
+    paperTile?.classList.add('is-drop-target');
+    drag.target = paperTile;
+  }
+
+  function drawDrag() {
+    drag.ghost.style.left = Math.min(drag.clientX + 12, drag.viewport.innerWidth - drag.ghost.offsetWidth - 8) + 'px';
+    drag.ghost.style.top = Math.min(drag.clientY + 14, drag.viewport.innerHeight - drag.ghost.offsetHeight - 8) + 'px';
+    highlight(targetAt(drag));
+  }
+
+  function scrollDrag() {
+    if (!view.isConnected) {
+      cancel();
+      return;
+    }
+    const { viewport, scrollBox, clientY } = drag;
+    const box = scrollBox?.getBoundingClientRect();
+    const header = view.ownerDocument.querySelector('.topbar')?.getBoundingClientRect();
+    const top = Math.max(header?.bottom ?? 0, box?.top ?? 0);
+    const bottom = Math.min(box?.bottom ?? viewport.innerHeight, viewport.innerHeight);
+    const edge = Math.min(54, (bottom - top) / 3);
+    if (edge > 0 && clientY >= top - edge && clientY <= bottom + edge) {
+      const delta = clientY < top + edge ? -Math.min(18, Math.ceil((top + edge - clientY) / 3))
+        : clientY > bottom - edge ? Math.min(18, Math.ceil((clientY - bottom + edge) / 3)) : 0;
+      if (delta && scrollBox) scrollBox.scrollTop += delta;
+      else if (delta) viewport.scrollBy(0, delta);
+    }
+    highlight(targetAt(drag));
+    drag.frame = viewport.requestAnimationFrame(scrollDrag);
+  }
+
+  function onKey(event) {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    cancel();
+  }
+
+  function cancel() {
+    if (!drag) return;
+    const { handle, paperTile, pointerId, viewport, frame, target, ghost } = drag;
+    drag = null;
+    if (frame != null) viewport.cancelAnimationFrame(frame);
+    paperTile.classList.remove('is-dragging');
+    target?.classList.remove('is-drop-target');
+    ghost?.remove();
+    viewport.removeEventListener('keydown', onKey, true);
+    viewport.removeEventListener('blur', cancel);
+    if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+  }
+
+  function bind(handle, index) {
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || drag || !canStart(index)) return;
+      const viewport = view.ownerDocument?.defaultView;
+      const paperTile = handle.closest('.alpha-assignment-paper-tile');
+      if (!viewport || !paperTile) return;
+      ignoreClickFor = null;
+      const wrap = handle.closest('.table-wrap');
+      const scrollBox = wrap && wrap.scrollHeight > wrap.clientHeight + 1 ? wrap : null;
+      drag = {
+        handle, paperTile, viewport, index, scrollBox, pointerId: event.pointerId,
+        startX: event.clientX, startY: event.clientY,
+      };
+      handle.setPointerCapture(event.pointerId);
+      viewport.addEventListener('keydown', onKey, true);
+      viewport.addEventListener('blur', cancel);
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const { clientX, clientY } = event;
+      if (!drag.ghost && Math.hypot(clientX - drag.startX, clientY - drag.startY) < 7) return;
+      event.preventDefault();
+      if (!drag.ghost) {
+        ignoreClickFor = index;
+        drag.paperTile.classList.add('is-dragging');
+        drag.ghost = assignmentDragGhost(ctx, drag.paperTile);
+        view.append(drag.ghost);
+        drag.frame = drag.viewport.requestAnimationFrame(scrollDrag);
+      }
+      Object.assign(drag, { clientX, clientY });
+      drawDrag();
+    });
+    handle.addEventListener('pointerup', (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const target = drag.ghost && targetAt(event);
+      cancel();
+      if (target) return drop(index, target.index);
+    });
+    for (const eventName of ['pointercancel', 'lostpointercapture']) {
+      handle.addEventListener(eventName, (event) => {
+        if (event.pointerId === drag?.pointerId) cancel();
+      });
+    }
+  }
+
+  function consumeClick(event, index) {
+    if (event.detail === 0 || ignoreClickFor !== index) return false;
+    ignoreClickFor = null;
+    return true;
+  }
+
+  return { bind, cancel, consumeClick };
+}
+
 export function renderAssignments(ctx, sessionId, classId) {
   const view = mount(ctx);
   const session = ctx.state.sessions.find(({ id }) => id === sessionId);
@@ -1916,6 +2051,31 @@ export function renderAssignments(ctx, sessionId, classId) {
   let observer;
   const loaders = new WeakMap();
   const Observer = globalThis.IntersectionObserver;
+  const drag = createAssignmentDrag(ctx, view, (index) => !busy && canSwap(index), canDrop, swapAnswers);
+
+  function canDrop(from, to) {
+    const row = cohort.rows[to];
+    return Boolean(row && from !== to && !row.absent);
+  }
+
+  function canSwap(index) {
+    const row = cohort.rows[index];
+    return Boolean(row && !row.absent && hasPaper(row.pages) && cohort.rows.some((_, to) => canDrop(index, to)));
+  }
+
+  function focusSwapButton(index) {
+    view.querySelector?.(`button[data-alpha-assignment-swap-row="${index}"]`)?.focus({ preventScroll: true });
+  }
+
+  async function swapAnswers(from, to) {
+    if (busy || !canSwap(from) || !canDrop(from, to)) return;
+    await commit(() => {
+      if (!reassignPaper(cohort, { row: from }, { row: to })) return false;
+      swapRow = null;
+      return true;
+    }, { close: true });
+    focusSwapButton(hasPaper(cohort.rows[from].pages) ? from : to);
+  }
 
   function observe(target, load) {
     if (!observer) return void load();
@@ -1957,6 +2117,7 @@ export function renderAssignments(ctx, sessionId, classId) {
   }
 
   function paint() {
+    drag.cancel();
     observer?.disconnect();
     if (Observer) {
       observer = new Observer((entries) => {
@@ -1988,14 +2149,7 @@ export function renderAssignments(ctx, sessionId, classId) {
       `確定 ${confirmed}人 / 名簿 ${cohort.rows.length}人 · 答案なし・ページ不足 ${shortage}人 · 未割り当て ${cohort.unassigned.length}件`,
       incompletePool ? `（うちページ不足 ${incompletePool}件）` : '');
 
-    const eligibleRows = cohort.rows.flatMap((row, index) => row.absent ? [] : [index]);
-    function canSwap(index) {
-      const row = cohort.rows[index];
-      return Boolean(row && !row.absent && hasPaper(row.pages) && eligibleRows.length > 1);
-    }
     if (!canSwap(swapRow)) swapRow = null;
-    const focusSwapButton = (index) =>
-      view.querySelector?.(`button[data-alpha-assignment-swap-row="${index}"]`)?.focus({ preventScroll: true });
 
     const rows = cohort.rows.map((row, index) => {
       const [status, style] = rowState(row);
@@ -2014,42 +2168,36 @@ export function renderAssignments(ctx, sessionId, classId) {
         paint();
         focusSwapButton(index);
       };
-      const swap = action(ctx, '答案を入れ替え', () => {
-        if (busy || !canSwap(index)) return;
-        if (swapOpen) {
-          cancelSwap();
-          return;
-        }
-        swapRow = index;
-        paint();
-        view.querySelector?.('select[data-alpha-assignment-swap-to]')?.focus({ preventScroll: true });
-      });
+      const swap = ctx.el('button', {
+        type: 'button', class: 'alpha-assignment-tile', 'data-alpha-assignment-swap-row': String(index),
+        'aria-label': 'この答案の移動先を選ぶ', 'aria-expanded': String(swapOpen),
+        'aria-controls': swapOpen ? swapId : null, title: 'ドラッグで移動、クリックで移動先を選択',
+        onclick: (event) => {
+          if (drag.consumeClick(event, index) || busy || !canSwap(index)) return;
+          if (swapOpen) {
+            cancelSwap();
+            return;
+          }
+          swapRow = index;
+          paint();
+          view.querySelector?.('select[data-alpha-assignment-swap-to]')?.focus({ preventScroll: true });
+        },
+      }, ctx.el('span', { class: 'alpha-assignment-tile-grip', 'aria-hidden': 'true' }, '⋮⋮'));
       swap.disabled = !canSwap(index);
-      swap.setAttribute('data-alpha-assignment-swap-row', String(index));
-      swap.setAttribute('aria-label', rosterName(row) + 'の答案を入れ替え');
-      swap.setAttribute('aria-expanded', String(swapOpen));
-      if (swapOpen) swap.setAttribute('aria-controls', swapId);
+      drag.bind(swap, index);
 
       let swapControls = null;
       if (swapOpen) {
         let destination = '';
-        const apply = action(ctx, '入れ替える', async () => {
+        const apply = action(ctx, '入れ替える', () => {
           if (busy || destination === '') return;
-          const target = Number(destination);
           apply.disabled = true;
-          await commit(() => {
-            if (!reassignPaper(cohort, { row: index }, { row: target })) return false;
-            swapRow = null;
-            return true;
-          }, { close: true });
-          focusSwapButton(hasPaper(cohort.rows[index].pages) ? index : target);
+          return swapAnswers(index, Number(destination));
         }, 'primary');
         apply.setAttribute('data-alpha-assignment-apply-swap', '');
         apply.disabled = true;
-        const targets = eligibleRows.filter((other) => other !== index).map((other) => {
-          const candidate = cohort.rows[other];
-          return [String(other), `${rosterName(candidate)}（${rowState(candidate)[0]}）`];
-        });
+        const targets = cohort.rows.flatMap((candidate, other) => canDrop(index, other)
+          ? [[String(other), `${rosterName(candidate)}（${rowState(candidate)[0]}）`]] : []);
         swapControls = ctx.el('div', { class: 'stack', id: swapId },
           select(ctx, '入れ替え先の児童', [['', '児童を選択'], ...targets], destination, (value) => {
             destination = value;
@@ -2059,18 +2207,20 @@ export function renderAssignments(ctx, sessionId, classId) {
           ctx.el('div', { class: 'toolbar' }, apply, action(ctx, '取り消し', cancelSwap)));
       }
 
-      return ctx.el('tr', {},
+      return ctx.el('tr', { 'data-alpha-assignment-row': String(index) },
         ctx.el('td', {}, String(row.no ?? '')),
         ctx.el('th', { scope: 'row' }, row.name),
-        ctx.el('td', {}, identityPreview(ctx, session.template, row, observe)),
-        ctx.el('td', {}, ctx.el('span', { class: `badge ${style}` }, status),
-          duplicateNotice(row.pages),
-          ctx.el('small', { class: 'alpha-import-page-count' }, `${row.pages.filter(Boolean).length} / ${row.pages.length}ページ`)),
-        ctx.el('td', {}, ctx.el('div', { class: 'stack' },
-          ctx.el('div', { class: 'alpha-import-row-actions' }, detail, confirm, swap,
-            !hasGrades(row) ? checkbox(ctx, '欠席', row.absent, (checked) => commit(() =>
-              setRowAbsence(cohort, index, checked))) : ctx.el('span', { class: 'muted' }, '採点済み')),
-          swapControls)));
+        ctx.el('td', { class: 'alpha-assignment-tile-cell' },
+          ctx.el('div', { class: 'alpha-assignment-paper-tile', role: 'group', 'aria-label': '答案' },
+            ctx.el('div', { class: 'alpha-assignment-paper-identity' }, identityPreview(ctx, session.template, row, observe)),
+            ctx.el('div', { class: 'alpha-assignment-paper-status' }, ctx.el('span', { class: `badge ${style}` }, status),
+              duplicateNotice(row.pages),
+              ctx.el('small', { class: 'alpha-import-page-count' }, `${row.pages.filter(Boolean).length} / ${row.pages.length}ページ`)),
+            ctx.el('div', { class: 'alpha-assignment-paper-actions alpha-import-row-actions' }, detail, confirm,
+              !hasGrades(row) ? checkbox(ctx, '欠席', row.absent, (checked) => commit(() =>
+                setRowAbsence(cohort, index, checked))) : ctx.el('span', { class: 'muted' }, '採点済み')),
+            swap),
+          swapControls));
     });
 
     const pending = cohort.rows.filter((row) => !row.confirmed && !row.absent && session.template.pages.length > 0
@@ -2090,8 +2240,12 @@ export function renderAssignments(ctx, sessionId, classId) {
     const roster = ctx.el('section', { class: 'panel stack' },
       ctx.el('div', { class: 'alpha-import-roster-heading' }, ctx.el('h2', {}, '出席番号順'), confirmAll),
       ctx.el('div', { class: 'table-wrap' }, ctx.el('table', { class: 'alpha-import-table' },
-        ctx.el('thead', {}, ctx.el('tr', {}, ...['番号', '氏名', '記名欄の筆跡', '状態', '確認・修正'].map((text) =>
-          ctx.el('th', { scope: 'col' }, text)))),
+        ctx.el('thead', {}, ctx.el('tr', {},
+          ctx.el('th', { scope: 'col' }, '番号'),
+          ctx.el('th', { scope: 'col' }, '氏名'),
+          ctx.el('th', { scope: 'col', 'aria-label': '答案の確認と移動' },
+            ctx.el('div', { class: 'alpha-assignment-paper-heading' },
+              ...['記名欄の筆跡', '状態', '確認・修正', '答案の移動'].map((text) => ctx.el('span', {}, text)))))),
         ctx.el('tbody', {}, ...rows))));
 
     const pool = ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, '未割り当て'));

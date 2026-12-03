@@ -918,8 +918,22 @@ test('swaps complete answer sets with marks and notes directly from the roster',
   renderAssignments(context, 'session', 'class-1');
 
   const byAttr = (key) => context.root.find((node) => Object.hasOwn(node.attrs, key));
-  const button = context.root.find((node) => node.attrs['data-alpha-assignment-swap-row'] === '0');
-  assert.equal(button.textContent, '答案を入れ替え');
+  const firstRow = context.root.find((node) => node.attrs['data-alpha-assignment-row'] === '0');
+  assert.equal(firstRow?.children.length, 3);
+  assert.deepEqual(firstRow.children.slice(0, 2).map((cell) => cell.textContent), ['1', '児童1']);
+  const lastCell = firstRow.children.at(-1);
+  assert.equal(lastCell.attrs.class, 'alpha-assignment-tile-cell');
+  assert.ok(control(context, 'span', '答案の移動'));
+  const paperTile = lastCell.find((node) => node.attrs.class === 'alpha-assignment-paper-tile');
+  assert.ok(paperTile.find((node) => node.attrs.class === 'alpha-assignment-paper-identity'));
+  assert.ok(paperTile.find((node) => node.attrs.class === 'alpha-assignment-paper-status'));
+  assert.ok(paperTile.find((node) => node.attrs.class?.split(' ').includes('alpha-assignment-paper-actions')));
+  const button = paperTile.find((node) => node.attrs['data-alpha-assignment-swap-row'] === '0');
+  assert.equal(button.tag, 'button');
+  assert.equal(button.textContent, '⋮⋮');
+  assert.equal(button.attrs['aria-label'], 'この答案の移動先を選ぶ');
+  assert.ok(button.find((node) => node.attrs.class === 'alpha-assignment-tile-grip'));
+  assert.equal(control(context, 'button', '答案を入れ替え'), null);
   await button.fire('click');
   const select = byAttr('data-alpha-assignment-swap-to');
   assert.deepEqual(select.children.map((option) => option.attrs.value), ['', '1', '2']);
