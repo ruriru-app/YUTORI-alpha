@@ -516,9 +516,19 @@ test('builds a front and back grid and updates the selected image or answer in a
   await setCount('裏の大問数', 1);
   await click('大問数を反映');
   await setCount('表の大問1の小問数', 2);
-  await setCount('裏の大問1の小問数', 1);
+  await setCount('裏の大問2の小問数', 1);
   await click('小問数を反映');
 
+  const frontSide = context.root.find((node) => node.attrs.class === 'alpha-redo-side' && node.attrs['aria-label'] === '表');
+  const backSide = context.root.find((node) => node.attrs.class === 'alpha-redo-side' && node.attrs['aria-label'] === '裏');
+  assert.equal(frontSide.children[0].attrs.class, 'alpha-redo-side-title');
+  assert.equal(frontSide.children[0].textContent, '表');
+  assert.equal(backSide.children[0].textContent, '裏');
+  assert.equal(grid(0, 1).find((node) => node.tag === 'h3').textContent, '大問1');
+  assert.equal(grid(1, 1).find((node) => node.tag === 'h3').textContent, '大問2');
+  assert.equal(grid(1, 1).attrs['data-alpha-redo-display-number'], '2');
+  assert.deepEqual([target('problem', 0, 1), target('subquestion', 0, 1, 1), target('answer', 0, 1, 1)]
+    .map((button) => button.children[0].textContent), ['問題', '問題', '解答欄']);
   await target('answer', 0, 1, 2).fire('click');
   await click('小問数を設定');
   await setCount('表の大問1の小問数', 1);
@@ -530,7 +540,7 @@ test('builds a front and back grid and updates the selected image or answer in a
   await click('小問数を反映');
   assert.equal(target('answer', 1, 1, 1).attrs['data-registered'], 'false');
   await target('answer', 1, 1, 1).fire('click');
-  assert.match(status(), /裏の大問1.*小問1.*解答欄/);
+  assert.match(status(), /裏の大問2.*小問1.*解答欄/);
   await click('位置を入力して登録');
   assert.equal(target('answer', 1, 1, 1).attrs['data-registered'], 'true');
   assert.equal(target('answer', 1, 1, 1).attrs['aria-pressed'], 'true');
@@ -595,6 +605,29 @@ test('editing an older original maps its linked answers to separate small-questi
   assert.equal(createSession('session', saved, {}, []).template.redoProblems[0].subquestions[1].id, second.id);
 });
 
+test('shows continuous numbers for an already-saved nested original without rewriting its labels or links', async () => {
+  const bounds = { x: .125, y: .25, w: .25, h: .125 };
+  const template = { id: 'source', name: '架空テスト', subject: '', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }],
+    redoProblems: [
+      { id: 'front-prompt', page: 0, label: '表の大問1', subquestions: [] },
+      { id: 'back-prompt', page: 1, label: '裏の大問1', ...bounds,
+        subquestions: [{ id: 'back-child', label: '小問1', ...bounds }] },
+    ],
+    regions: [{ id: 'back-answer', kind: 'answer', page: 1, label: '裏の大問1 小問1', points: 3,
+      redoProblemId: 'back-prompt', redoSubquestionId: 'back-child', ...bounds }],
+  };
+  const snapshot = structuredClone(template);
+  const context = viewContext({ templates: [template], sessions: [] });
+  renderTemplate(context, 'source');
+  const answer = context.root.find((node) => node.attrs['data-alpha-redo-target'] === 'answer');
+  assert.equal(answer.attrs['aria-label'], '裏の大問2 小問1の解答欄（登録済み）');
+  await answer.fire('click');
+  const status = context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-redo-status'));
+  assert.match(status.textContent, /裏の大問2 小問1の解答欄/);
+  await control(context, 'button', '原本を保存').fire('click');
+  assert.deepEqual(context.state.templates[0], snapshot);
+});
 test('changing a small-question count preserves siblings and rejects deleting crops or assigned answers', () => {
   let id = 0;
   const uid = () => 'slot-' + ++id;
