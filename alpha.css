@@ -170,8 +170,9 @@ button.grade-tab[data-complete="true"]:not([aria-selected="true"]) {border-color
   line-height:1;
   pointer-events:none;
 }
-.grade-initial-points,.grade-column-setting {display:inline-flex;align-items:center;gap:.28rem;font-size:.85rem;white-space:nowrap}
-.grade-initial-points input {width:3.55rem;min-height:2.1rem;padding:.25rem .33rem;appearance:textfield;font-variant-numeric:tabular-nums}
+.grade-rubric-settings {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .6rem;min-width:0}
+.grade-full-points,.grade-initial-points,.grade-column-setting {display:inline-flex;align-items:center;gap:.28rem;font-size:.85rem;white-space:nowrap}
+.grade-rubric-settings input {width:3.75rem;min-height:2.1rem;padding:.25rem .33rem;appearance:textfield;font-variant-numeric:tabular-nums}
 .grade-column-setting select {min-height:2.1rem;padding:.24rem .32rem}
 
 .grade-card[data-mark="ok"] {background:#fce8e8;border-color:#f4a6a6;--grade-mark-color:#9b3e45}
@@ -229,8 +230,9 @@ button.grade-card-points,input.grade-card-points[type="number"] {
   text-align:center;
 }
 button.grade-card-points {min-width:1.6rem;background:var(--paper);color:var(--grade-mark-color,var(--ink))}
-input.grade-card-points[type="number"] {width:3rem;appearance:textfield}
-.grade-initial-points input::-webkit-inner-spin-button,input.grade-card-points::-webkit-inner-spin-button {appearance:none;margin:0}
+input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearance:textfield;cursor:text}
+.grade-rubric-settings input::-webkit-inner-spin-button,input.grade-card-points::-webkit-inner-spin-button {appearance:none;margin:0}
+.grade-rubric-settings input:focus,input.grade-card-points:focus {border-color:var(--accent-dark);outline:2px solid var(--accent-dark);outline-offset:1px}
 .grade-crop {display:grid;place-items:center;width:100%;min-height:2.65rem;background:#fff;padding:.16rem;overflow:hidden;border-radius:6px}
 .grade-crop canvas {display:block;width:auto;height:auto;max-height:clamp(6.75rem,18vh,11rem);object-fit:contain}
 .grade-points {font-variant-numeric:tabular-nums}
@@ -254,16 +256,17 @@ input.grade-card-points[type="number"] {width:3rem;appearance:textfield}
 @container (width >= 61rem) {
   .grade-grid {grid-template-columns:repeat(5,minmax(0,1fr))}
 }
-@container (width < 40rem) {
-  .grade-question-toolbar {grid-template-columns:max-content minmax(0,1fr);gap:.3rem .55rem}
+@container (width < 44rem) {
+  .grade-question-toolbar {grid-template-columns:minmax(0,1fr) max-content;gap:.3rem .55rem}
   .grade-tabs {grid-column:1 / -1}
 }
-@container (width < 24rem) {
+@container (width < 29rem) {
   .grade-question-toolbar {grid-template-columns:minmax(0,1fr)}
 }
 @media (pointer:coarse) {
   .grade-tab {min-height:2.6rem}
   .grade-card-zoom {width:2.25rem;min-height:2.25rem}
+  .grade-rubric-settings input,.grade-column-setting select {min-height:2.5rem}
   button.grade-card-points,input.grade-card-points[type="number"] {min-height:2.25rem}
 }
 

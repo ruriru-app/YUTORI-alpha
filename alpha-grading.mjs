@@ -116,6 +116,16 @@ function enteredPoints(input, max) {
   return Number.isFinite(value) && value >= 0 && value <= max ? value : null;
 }
 
+function bindPointCommit(input, commit) {
+  input.addEventListener("change", () => commit(false, true));
+  input.addEventListener("blur", () => commit(false, false));
+  input.addEventListener("keydown", event => {
+    if (event.isComposing || event.key !== "Enter") return;
+    event.preventDefault();
+    return commit(true, true);
+  });
+}
+
 function rosterName(row) {
   return `${row.no}番 ${row.name}`;
 }
@@ -316,7 +326,9 @@ export function renderGrade(ctx, sessionId, classId) {
   });
   const tabs = el("div", { class: "grade-tabs", role: "tablist", "aria-label": "採点する設問" }, ...tabButtons);
   tabButtons.forEach((_, position) => updateTabCompletion(position));
+  const fullPointsField = el("label", { class: "grade-full-points" });
   const initialPoints = el("label", { class: "grade-initial-points" });
+  const rubricSettings = el("div", { class: "grade-rubric-settings" }, fullPointsField, initialPoints);
   const columnSelect = el("select", { "aria-label": "横方向の答案数" }, el("option", { value: "" }, "自動"),
     ...Array.from({ length: gradeColumnLimit }, (_, index) => el("option", { value: String(index + 1) }, String(index + 1))));
   columnSelect.value = String(gradingColumns(session.gradingColumns) ?? "");
@@ -337,7 +349,7 @@ export function renderGrade(ctx, sessionId, classId) {
   const answerPanel = el("div", { id: "alpha-grade-answers", role: "tabpanel" });
   const keyboardTools = questionTools ?? el("div", { class: "grade-layout" });
   if (questions.length) {
-    editor.append(el("div", { class: "grade-question-toolbar" }, tabs, initialPoints, columnsSetting), answerPanel);
+    editor.append(el("div", { class: "grade-question-toolbar" }, tabs, rubricSettings, columnsSetting), answerPanel);
     if (!questionTools) editor.append(keyboardTools);
   }
   const finish = makeButton(el, "全クラスの採点を完了", finishSession, { class: "primary" });
@@ -411,20 +423,26 @@ export function renderGrade(ctx, sessionId, classId) {
     refreshPalette();
   }
 
-  async function commitBatch(question, entries) {
-    const finished = session.finished;
+  async function commitGradingChange(apply, restore) {
     paletteBusy = true;
-    for (const { row, after } of entries) writePaletteGrade(row, question.id, after);
-    session.finished = false;
+    apply();
     refreshBatch();
     const saved = await store();
-    if (!saved) {
-      for (const { row, before } of entries) writePaletteGrade(row, question.id, before);
-      session.finished = finished;
-    }
+    if (!saved) restore();
     paletteBusy = false;
     refreshBatch();
     return saved;
+  }
+
+  function commitBatch(question, entries) {
+    const finished = session.finished;
+    return commitGradingChange(() => {
+      for (const { row, after } of entries) writePaletteGrade(row, question.id, after);
+      session.finished = false;
+    }, () => {
+      for (const { row, before } of entries) writePaletteGrade(row, question.id, before);
+      session.finished = finished;
+    });
   }
 
   async function fillRemaining(mark) {
@@ -525,23 +543,77 @@ export function renderGrade(ctx, sessionId, classId) {
 
   function drawQuestion(focus = false) {
     const question = questions[index];
-    const max = scoreLimit(question.points);
+    let max = scoreLimit(question.points);
     const defaultPoints = () => Math.min(max, scoreLimit(session.partial?.[question.id] ?? max / 2));
-    const initialPartial = numberField(el, max, defaultPoints(), "この設問の部分点初期値");
-    initialPartial.addEventListener("change", () => {
+    const fullPoints = numberField(el, undefined, max, "この設問の満点", { inputmode: "decimal" });
+    const initialPartial = numberField(el, max, defaultPoints(), "この設問の部分点初期値", { inputmode: "decimal" });
+
+    function reportPartialLimit(attempt) {
+      const explanation = attempt > max
+        ? `この設問の満点は${max}点です。${attempt}点の部分点を付けるには、先に「満点」を変更してください。`
+        : `△の部分点は0〜${max}点で入力してください。`;
+      ctx.message(explanation, true);
+    }
+
+    bindPointCommit(initialPartial, async (refocus, explicit) => {
       if (paletteBusy) {
         initialPartial.value = defaultPoints();
         return;
       }
       const value = enteredPoints(initialPartial, max);
       if (value === null) {
+        const attempt = initialPartial.valueAsNumber;
         initialPartial.value = defaultPoints();
-        ctx.message(`部分点は0〜${max}点で入力してください。`, true);
+        reportPartialLimit(attempt);
         return;
       }
-      session.partial ??= {};
-      session.partial[question.id] = value;
-      void store();
+      const previous = session.partial;
+      if (value === defaultPoints() && (!explicit || previous?.[question.id] === value)) return;
+      await commitGradingChange(() => { session.partial = { ...previous, [question.id]: value }; }, () => {
+        if (previous === undefined) delete session.partial;
+        else session.partial = previous;
+      });
+      if (refocus && initialPartial.isConnected) initialPartial.focus({ preventScroll: true });
+    });
+
+    bindPointCommit(fullPoints, async (refocus) => {
+      if (paletteBusy) {
+        fullPoints.value = max;
+        return;
+      }
+      const value = enteredPoints(fullPoints, Infinity);
+      if (value === null) {
+        fullPoints.value = max;
+        ctx.message("満点は0以上の数値で入力してください。", true);
+        return;
+      }
+      if (value === max) return;
+      const grades = session.cohorts.flatMap(({ rows, unassignedGrades }) =>
+        [...rows.map(row => row.grades), ...(unassignedGrades ?? [])]
+          .map(paperGrades => paperGrades?.[question.id]).filter(Boolean));
+      const recorded = grades.reduce((highest, grade) =>
+        grade.mark === "partial" ? Math.max(highest, scoreLimit(grade.points)) : highest, 0);
+      const configured = scoreLimit(session.partial?.[question.id]);
+      if (value < max && (value < recorded || value < configured)) {
+        fullPoints.value = max;
+        ctx.message(value < recorded
+          ? `すでに${recorded}点の部分点が付いています。満点を下げる前に、該当する部分点を${value}点以下に変更してください。`
+          : `△の初期値は${configured}点です。満点を下げる前に、△の初期値を${value}点以下に変更してください。`, true);
+        return;
+      }
+      const previousMax = max;
+      const previousPoints = question.points;
+      const correctGrades = grades.filter(grade => grade.mark === "ok").map(grade => [grade, grade.points]);
+      await commitGradingChange(() => {
+        max = value;
+        question.points = value;
+        for (const [grade] of correctGrades) grade.points = value;
+      }, () => {
+        max = previousMax;
+        question.points = previousPoints;
+        for (const [grade, points] of correctGrades) grade.points = points;
+      });
+      if (refocus && fullPoints.isConnected) fullPoints.focus({ preventScroll: true });
     });
 
     refreshQuestionTools = () => {
@@ -550,10 +622,15 @@ export function renderGrade(ctx, sessionId, classId) {
         tab.tabIndex = position === index ? 0 : -1;
         tab.setAttribute("aria-selected", String(position === index));
       }
+      fullPoints.disabled = paletteBusy;
+      fullPoints.value = max;
       initialPartial.disabled = paletteBusy;
+      initialPartial.max = String(max);
+      initialPartial.value = defaultPoints();
       columnSelect.disabled = paletteBusy;
     };
     refreshQuestionTools();
+    fullPointsField.replaceChildren("満点", fullPoints, "点");
     initialPoints.replaceChildren("△の初期値", initialPartial, "点");
 
     const cards = el("section", { class: "grade-grid", "aria-label": "設問の答案一覧" });
@@ -614,18 +691,19 @@ export function renderGrade(ctx, sessionId, classId) {
       function finishPointEdit(accept, focus = false) {
         if (!pointsEditing) return;
         const value = enteredPoints(partialPoints, max);
+        const attempt = partialPoints.valueAsNumber;
         pointsEditing = false;
         if (accept && value !== null && !paletteBusy) applyMark("partial", value);
         else {
           showMark();
-          if (accept && value === null) ctx.message(`部分点は0〜${max}点で入力してください。`, true);
+          if (accept && value === null && !paletteBusy) reportPartialLimit(attempt);
         }
         if (focus && !pointButton.hidden) pointButton.focus({ preventScroll: true });
       }
       partialPoints.addEventListener("change", () => finishPointEdit(true));
       partialPoints.addEventListener("blur", () => finishPointEdit(true));
       partialPoints.addEventListener("keydown", event => {
-        if (event.key !== "Enter" && event.key !== "Escape") return;
+        if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
         event.preventDefault();
         event.stopPropagation?.();
         finishPointEdit(event.key === "Enter", true);
@@ -679,6 +757,7 @@ export function renderGrade(ctx, sessionId, classId) {
         pointButton.hidden = !partial || pointsEditing;
         pointButton.disabled = paletteBusy;
         partialPoints.hidden = !partial || !pointsEditing;
+        partialPoints.max = String(max);
         if (!pointsEditing || !partialPoints.value) partialPoints.value = points ?? defaultPoints();
         annotation.title = noteCount ? `答案全体・注釈（${noteCount}件）` : "答案全体・注釈";
         annotation.disabled = paletteBusy;

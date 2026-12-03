@@ -163,7 +163,7 @@ test("the drag bounds leave the palette below the header and inside the viewport
   assert.deepEqual(boundPalettePosition({ left: 900, top: 697 }, { width: 280, height: 112 }, viewport),
     { left: 712, top: 580 });
 });
-function gradeView(renderGrade, { grades = {}, save = async () => {}, active, additionalRows = [] } = {}) {
+function gradeView(renderGrade, { grades = {}, save = async () => {}, active, additionalRows = [], source = template, partial = {}, message = () => {} } = {}) {
   const ownerDocument = { defaultView: { innerWidth: 1200, innerHeight: 800 }, querySelector: () => null };
   class GradeNode {
     constructor(tag, attrs = {}, children = []) {
@@ -196,10 +196,10 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, ad
   }
   const el = (tag, attrs, ...children) => new GradeNode(tag, attrs, children);
   const row = { ...structuredClone(submitted), grades, no: 1, name: "架空児童" };
-  const session = { id: "session", name: "架空テスト", template, currentQuestions: { class: active },
+  const session = { id: "session", name: "架空テスト", template: structuredClone(source), partial, currentQuestions: { class: active },
     cohorts: [{ classId: "class", name: "1組", rows: [row, ...additionalRows] }] };
   const root = el("main", {});
-  renderGrade({ root, el, state: { sessions: [session] }, save, message() {}, media: { crop: async () => el("canvas", {}) } },
+  renderGrade({ root, el, state: { sessions: [session] }, save, message, media: { crop: async () => el("canvas", {}) } },
     "session", "class");
   return { root, row, session, byLabel: (label) => root.find(node => node.attrs["aria-label"] === label),
     tab: (number) => root.find(node => node.attrs.role === "tab" && node.children[0] === String(number)),
@@ -351,4 +351,100 @@ test("question tabs show completed grading and update through mark, bulk undo an
   const saved = gradeView(renderGrade, { grades: { written: { mark: "ok" }, choice: { mark: "ok" } }, additionalRows: [missing] });
   assert.equal(saved.tab(1).attrs["data-complete"], "true");
   assert.equal(saved.tab(2).attrs["data-complete"], "false");
+});
+test("grading maximum and partial defaults commit with Enter or blur within the rubric", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const source = { ...template, regions: [{ ...written, points: 1 }, { ...choice, points: 10 }] };
+  const messages = [];
+  const other = { ...structuredClone(submitted), no: 2, name: "架空児童2",
+    grades: { written: { mark: "partial", points: .75, notes: [] } } };
+  const { row, session, byLabel, tab, byClass } = gradeView(renderGrade, {
+    source, partial: { choice: .5 }, grades: { written: { mark: "ok", points: 1, notes: [{ text: "既存" }] } },
+    additionalRows: [other], message: text => messages.push(text),
+  });
+  const maximum = byLabel("この設問の満点");
+  const initial = byLabel("この設問の部分点初期値");
+  assert.equal(maximum.value, 1);
+  assert.equal(initial.value, .5);
+  initial.valueAsNumber = 5;
+  await initial.fire("keydown", { key: "Enter" });
+  assert.equal(initial.value, .5);
+  assert.match(messages.at(-1), /満点.*1点/);
+  assert.match(messages.at(-1), /先に「満点」/);
+
+  maximum.valueAsNumber = 10;
+  await maximum.fire("keydown", { key: "Enter" });
+  assert.equal(session.template.regions[0].points, 10);
+  assert.equal(source.regions[0].points, 1);
+  assert.deepEqual(row.grades.written, { mark: "ok", points: 10, notes: [{ text: "既存" }] });
+  assert.equal(other.grades.written.points, .75);
+  assert.equal(studentResult(session.template, row).points, 10);
+  assert.equal(initial.value, 5);
+  assert.equal(initial.max, "10");
+  assert.equal(byClass("grade-card-points", "input").max, "10");
+  initial.valueAsNumber = 5;
+  await initial.fire("keydown", { key: "Enter" });
+  assert.equal(session.partial.written, 5);
+  maximum.valueAsNumber = 4;
+  await maximum.fire("change");
+  assert.equal(session.template.regions[0].points, 10);
+  assert.match(messages.at(-1), /△の初期値は5点/);
+
+  await tab(2).fire("click");
+  const nextInitial = byLabel("この設問の部分点初期値");
+  assert.equal(nextInitial.value, .5);
+  nextInitial.valueAsNumber = 5;
+  await nextInitial.fire("keydown", { key: "Enter", isComposing: true });
+  assert.equal(session.partial.choice, .5);
+  await nextInitial.fire("blur");
+  assert.equal(session.partial.choice, 5);
+
+  const selectPartial = byClass("alpha-grade-palette-pens")
+    .find(node => node.attrs["data-alpha-palette-mark"] === "partial");
+  await selectPartial.fire("click");
+  await byClass("grade-crop", "button").fire("click");
+  const individual = byClass("grade-card-points", "input");
+  assert.equal(row.grades.choice.points, 5);
+  await byClass("grade-card-points", "button").fire("click");
+  individual.valueAsNumber = 6.5;
+  await individual.fire("keydown", { key: "Enter" });
+  assert.equal(row.grades.choice.points, 6.5);
+
+  const nextMaximum = byLabel("この設問の満点");
+  nextMaximum.valueAsNumber = 6;
+  await nextMaximum.fire("blur");
+  assert.equal(nextMaximum.value, 10);
+  assert.equal(row.grades.choice.points, 6.5);
+  assert.match(messages.at(-1), /6\.5点.*満点/);
+});
+
+test("a rejected rubric save restores the question maximum, correct grade and displayed initial value", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const { row, session, byLabel } = gradeView(renderGrade, {
+    grades: { written: { mark: "ok", points: 4 } }, save: async () => { throw new Error("保存失敗"); },
+  });
+  const maximum = byLabel("この設問の満点");
+  maximum.valueAsNumber = 8;
+  await maximum.fire("change");
+  assert.equal(session.template.regions[0].points, 4);
+  assert.equal(row.grades.written.points, 4);
+  assert.equal(maximum.value, 4);
+  assert.equal(byLabel("この設問の部分点初期値").value, 2);
+});
+test("grading maximum holds the partial scores of temporarily unassigned papers", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const messages = [];
+  const { session, byLabel } = gradeView(renderGrade, { message: text => messages.push(text) });
+  const partial = { mark: "partial", points: 3.25 };
+  const correct = { mark: "ok", points: 4 };
+  session.cohorts[0].unassignedGrades = [{ written: partial }, { written: correct }];
+  const maximum = byLabel("この設問の満点");
+  maximum.valueAsNumber = 3;
+  await maximum.fire("keydown", { key: "Enter" });
+  assert.equal(maximum.value, 4);
+  assert.match(messages.at(-1), /3\.25点/);
+  maximum.valueAsNumber = 8;
+  await maximum.fire("keydown", { key: "Enter" });
+  assert.equal(correct.points, 8);
+  assert.equal(partial.points, 3.25);
 });
