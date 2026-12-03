@@ -223,26 +223,63 @@ function setBoxCoordinate(rect, key, value) {
 
 const redoCountLimit = 200;
 const redoProblems = (template) => template.redoProblems ?? [];
+const redoSubquestions = (problem) => problem.subquestions ?? [];
 const redoPageName = (page) => ['表', '裏'][page] ?? (page + 1) + 'ページ目';
-const redoProblemLabel = (page, number) => redoPageName(page) + 'の問' + number;
+const redoProblemLabel = (page, number, prefix = '大問') => redoPageName(page) + 'の' + prefix + number;
+const redoDisplayLabel = (problem) => problem.label.replace(/^(表|裏|\d+ページ目)の問(\d+)$/, '$1の大問$2');
+const validRedoCount = (count) => Number.isInteger(count) && count >= 0 && count <= redoCountLimit;
 
-function hasRedoAnswer(template, problem) {
-  return template.regions.some(({ kind, redoProblemId }) => kind === 'answer' && redoProblemId === problem.id);
+function linkedRedoAnswers(template, problem) {
+  return template.regions.filter(({ kind, redoProblemId }) => kind === 'answer' && redoProblemId === problem.id);
 }
 
-function missingRedoStep(template, problem) {
-  if (!validPageRect(template.pages, problem)) return 'problem';
-  return hasRedoAnswer(template, problem) ? '' : 'answer';
+function redoSubquestionPlaced(template, problem, subquestion) {
+  return validPageRect(template.pages, { ...subquestion, page: problem.page });
+}
+
+function migrateRedoSubquestions(template, uid) {
+  for (const problem of redoProblems(template)) {
+    const answers = linkedRedoAnswers(template, problem);
+    if (!answers.length) continue;
+    const slots = problem.subquestions ??= [];
+    const mapped = new Set();
+    for (const region of answers) {
+      let id = region.redoSubquestionId;
+      if (!id || mapped.has(id) || !slots.some((slot) => slot.id === id)) {
+        id = 'sub-' + region.id;
+        if (slots.some((slot) => slot.id === id)) id = 'sub-' + uid();
+        slots.push({ id, label: '小問' + (slots.length + 1) });
+        region.redoSubquestionId = id;
+      }
+      mapped.add(id);
+    }
+  }
 }
 
 export function setRedoProblemCounts(template, counts, uid) {
-  if (counts.length !== template.pages.length ||
-    counts.some((count) => !Number.isInteger(count) || count < 0 || count > redoCountLimit)) return false;
+  if (counts.length !== template.pages.length || !counts.every(validRedoCount)) return false;
   const slotsByPage = template.pages.map((_, page) => redoProblems(template).filter((problem) => problem.page === page));
   if (slotsByPage.some((slots, page) => slots.slice(counts[page]).some((problem) =>
-    validPageRect(template.pages, problem) || hasRedoAnswer(template, problem)))) return false;
+    validPageRect(template.pages, problem) || linkedRedoAnswers(template, problem).length ||
+    redoSubquestions(problem).some((slot) => redoSubquestionPlaced(template, problem, slot))))) return false;
   template.redoProblems = slotsByPage.flatMap((slots, page) => Array.from({ length: counts[page] }, (_, index) =>
     slots[index] ?? { id: uid(), page, label: redoProblemLabel(page, index + 1) }));
+  return true;
+}
+
+export function setRedoSubquestionCounts(template, counts, uid) {
+  const problems = redoProblems(template);
+  if (counts.length !== problems.length || !counts.every(validRedoCount)) return false;
+  if (problems.some((problem, index) => {
+    const linked = new Set(linkedRedoAnswers(template, problem).map(({ redoSubquestionId }) => redoSubquestionId));
+    return redoSubquestions(problem).slice(counts[index]).some((slot) =>
+      linked.has(slot.id) || redoSubquestionPlaced(template, problem, slot));
+  })) return false;
+  problems.forEach((problem, index) => {
+    const slots = redoSubquestions(problem);
+    problem.subquestions = Array.from({ length: counts[index] }, (_, number) =>
+      slots[number] ?? { id: uid(), label: '小問' + (number + 1) });
+  });
   return true;
 }
 
@@ -254,13 +291,15 @@ function orderRedoProblems(template) {
     const number = (counts.get(problem.page) ?? 0) + 1;
     counts.set(problem.page, number);
     const previous = problem.label;
-    const next = redoProblemLabel(problem.page, number);
-    if (!previous || previous === next || !/^(表|裏|\d+ページ目)の問\d+$/.test(previous)) continue;
+    const prefix = previous?.match(/^(表|裏|\d+ページ目)の(大?問)\d+$/)?.[2];
+    if (!prefix) continue;
+    const next = redoProblemLabel(problem.page, number, prefix);
+    if (previous === next) continue;
     problem.label = next;
     for (const region of template.regions) {
       if (region.redoProblemId !== problem.id || !region.label?.startsWith(previous)) continue;
       const suffix = region.label.slice(previous.length);
-      if (!suffix || /^（解答\d+）$/.test(suffix)) region.label = next + suffix;
+      if (!suffix || /^(（解答\d+）| 小問\d+)$/.test(suffix)) region.label = next + suffix;
     }
   }
 }
@@ -296,8 +335,11 @@ export function rotateTemplatePage(template, pageIndex, degrees) {
   if (!page || ![90, -90].includes(degrees)) return false;
   rememberPracticeModelRegions(template);
   page.rotation = normalizeRotation((page.rotation ?? 0) + degrees);
-  const placedPrompts = redoProblems(template).filter((problem) => validPageRect(template.pages, problem));
-  for (const region of [...template.regions, ...placedPrompts].filter(({ page }) => page === pageIndex)) {
+  const placedPrompts = redoProblems(template).filter((problem) => problem.page === pageIndex).flatMap((problem) => [
+    ...(validPageRect(template.pages, problem) ? [problem] : []),
+    ...redoSubquestions(problem).filter((slot) => redoSubquestionPlaced(template, problem, slot)),
+  ]);
+  for (const region of [...template.regions.filter(({ page }) => page === pageIndex), ...placedPrompts]) {
     const { x, y, w, h } = region;
     region.x = degrees > 0 ? clamp(1 - y - h) : y;
     region.y = degrees < 0 ? clamp(1 - x - w) : x;
@@ -385,12 +427,12 @@ function drawEmphasis(ctx, layer, regions, selectedId, onSelect) {
   }));
 }
 
-function pagePreview(ctx, page, label, extraClass = '', dimensions = ctx.media.pageSize(page)) {
+function pagePreview(ctx, page, label, extraClass = '', dimensions = ctx.media.pageSize(page), maxEdge = 1200) {
   const media = ctx.el('div', { class: 'alpha-import-page-image' });
   const layer = ctx.el('div', { class: 'alpha-import-overlay' });
   const stage = ctx.el('div', { class: `alpha-import-page ${extraClass}` }, media, layer);
   stage.style.aspectRatio = `${dimensions.width} / ${dimensions.height}`;
-  withPreview(ctx, page, { maxEdge: 1200 }, media, label);
+  withPreview(ctx, page, { maxEdge }, media, label);
   return { stage, layer, media };
 }
 
@@ -481,7 +523,10 @@ function removeTemplatePage(template, pageIndex) {
     if (region.page > pageIndex) region.page -= 1;
     if (region.scope === pageIndex) region.scope = '';
     if (Number.isInteger(region.scope) && region.scope > pageIndex) region.scope -= 1;
-    if (removedProblems.has(region.redoProblemId)) delete region.redoProblemId;
+    if (removedProblems.has(region.redoProblemId)) {
+      delete region.redoProblemId;
+      delete region.redoSubquestionId;
+    }
   }
   orderRedoProblems(template);
 }
@@ -500,7 +545,10 @@ function editRegion(ctx, draft, region, repaint, refreshBox) {
   const fields = [
     select(ctx, '範囲の種類', regionKinds, region.kind, (kind) => {
       region.kind = kind;
-      if (kind !== 'answer') delete region.redoProblemId;
+      if (kind !== 'answer') {
+        delete region.redoProblemId;
+        delete region.redoSubquestionId;
+      }
       repaint();
     }),
     input(ctx, '表示名', region.label, (control) => {
@@ -518,6 +566,10 @@ function editRegion(ctx, draft, region, repaint, refreshBox) {
     const down = moveQuestion('採点順を後ろへ', 1);
     up.disabled = order === 0;
     down.disabled = order === answers.length - 1;
+    const assigned = new Set(answers.filter((answer) => answer !== region).map(({ redoSubquestionId }) => redoSubquestionId));
+    const targets = redoProblems(draft).flatMap((problem) => redoSubquestions(problem)
+      .filter((slot) => !assigned.has(slot.id))
+      .map((slot) => ({ id: slot.id, problem, label: redoDisplayLabel(problem) + ' ' + slot.label })));
     fields.push(
       ctx.el('div', { class: 'toolbar' }, ctx.el('span', { class: 'muted' }, `採点順 ${order + 1} / ${answers.length}`), up, down),
       input(ctx, '模範解答', region.answer, (control) => { region.answer = control.value; }),
@@ -525,11 +577,17 @@ function editRegion(ctx, draft, region, repaint, refreshBox) {
         if (control.valueAsNumber >= 0) region.points = control.valueAsNumber;
       }, { type: 'number', min: 0, step: 'any' }),
       criterionChoices('観点', '未設定'),
-      redoProblems(draft).length ? select(ctx, '対応する解き直しの設問',
-        [['', '紐づけない'], ...redoProblems(draft).map(({ id, label }) => [id, label])],
-        region.redoProblemId, (id) => {
-          if (id) region.redoProblemId = id;
-          else delete region.redoProblemId;
+      targets.length ? select(ctx, '対応する解き直しの設問',
+        [['', '紐づけない'], ...targets.map(({ id, label }) => [id, label])],
+        region.redoSubquestionId, (id) => {
+          const target = targets.find((item) => item.id === id);
+          if (target) {
+            region.redoProblemId = target.problem.id;
+            region.redoSubquestionId = target.id;
+          } else {
+            delete region.redoProblemId;
+            delete region.redoSubquestionId;
+          }
           repaint();
         }) : null,
       checkbox(ctx, '間違えたとき個別練習課題に使う', region.practice, (checked) => { region.practice = checked; }),
@@ -651,105 +709,160 @@ function teacherModelPreview(ctx, draft, question) {
   };
 }
 
-function redoRegistrationPanel(ctx, draft, active, pendingCounts, changes) {
-  if (draft.pages.length > 2) {
-    return ctx.el('section', { class: 'panel stack alpha-redo-registration' },
-      ctx.el('h2', {}, '解き直しの問題登録'),
-      ctx.el('p', { class: 'muted' }, '解き直し付きの返却には、表面だけか表裏2ページの原本を使用してください。'));
+const redoTargetLabels = { problem: '大問の画像', subquestion: '小問の画像', answer: '解答欄' };
+
+function redoTargetName({ kind, problem, subquestion }) {
+  const label = redoDisplayLabel(problem) + (subquestion ? ' ' + subquestion.label : '');
+  return label + 'の' + (kind === 'answer' ? '解答欄' : '画像');
+}
+
+function redoTargetRect(template, { kind, problem, subquestion }) {
+  if (kind === 'problem') return problem;
+  if (kind === 'subquestion') return subquestion;
+  return linkedRedoAnswers(template, problem).find(({ redoSubquestionId }) => redoSubquestionId === subquestion.id);
+}
+
+function redoTargetPlaced(template, target, rect = redoTargetRect(template, target)) {
+  return validPageRect(template.pages, { ...rect, page: rect?.page ?? target.problem.page });
+}
+
+function redoRegistrationGrid(ctx, draft, active, selectTarget) {
+  function cell(target) {
+    const { kind, problem, subquestion } = target;
+    const selected = active?.kind === kind && active.problem.id === problem.id && active.subquestion?.id === subquestion?.id;
+    const registered = redoTargetPlaced(draft, target);
+    const status = registered ? '登録済み' : '未登録';
+    const button = ctx.el('button', {
+      type: 'button', class: 'alpha-redo-grid-cell alpha-redo-target',
+      'data-alpha-redo-target': kind, 'data-alpha-redo-problem': problem.id,
+      ...(subquestion ? { 'data-alpha-redo-subquestion': subquestion.id } : {}),
+      'data-registered': String(registered), 'aria-pressed': String(selected),
+      'aria-label': redoTargetName(target) + '（' + status + '）',
+    }, ctx.el('span', { class: 'alpha-redo-grid-label' }, redoTargetLabels[kind]),
+      ctx.el('span', { class: 'alpha-redo-grid-state', 'aria-hidden': 'true' }, status));
+    button.addEventListener('click', () => selectTarget(target));
+    return button;
   }
-  const problems = redoProblems(draft);
-  const unfinished = problems.find((problem) => missingRedoStep(draft, problem));
+
+  const sides = draft.pages.flatMap((_, page) => {
+    const problems = redoProblems(draft).filter((problem) => problem.page === page);
+    if (!problems.length) return [];
+    return [ctx.el('section', { class: 'alpha-redo-side', 'aria-label': redoPageName(page) },
+      ...problems.map((problem, index) => ctx.el('section', {
+        class: 'alpha-redo-problem-grid', 'data-alpha-redo-page': String(page),
+        'data-alpha-redo-problem-number': String(index + 1),
+      }, ctx.el('div', { class: 'alpha-redo-problem-header' },
+        ctx.el('h3', {}, redoDisplayLabel(problem)), cell({ kind: 'problem', problem })),
+      ctx.el('div', { class: 'alpha-redo-subquestions' },
+        ...redoSubquestions(problem).map((subquestion, position) => ctx.el('div', {
+          class: 'alpha-redo-subquestion', 'data-alpha-redo-subquestion-number': String(position + 1),
+        }, ctx.el('span', { class: 'alpha-redo-subquestion-label' }, subquestion.label),
+        cell({ kind: 'subquestion', problem, subquestion }), cell({ kind: 'answer', problem, subquestion })))))))];
+  });
+  return ctx.el('div', { class: 'alpha-redo-grid', 'aria-label': '画像と解答欄の登録一覧' }, ...sides);
+}
+
+function redoRegistrationPanel(ctx, draft, active, pendingCounts, pendingSubcounts, changes) {
   const panel = ctx.el('section', { class: 'panel stack alpha-redo-registration' },
-    ctx.el('h2', {}, '解き直しの問題登録'));
+    ctx.el('h2', {}, '大問・小問の登録'));
+  if (draft.pages.length > 2) {
+    panel.append(ctx.el('p', { class: 'muted' }, '大問・小問を指定できる原本は表面のみ、または表裏2ページです。'));
+    return panel;
+  }
+
+  const problems = redoProblems(draft);
+  const limits = { type: 'number', min: 0, max: redoCountLimit, step: 1 };
+  function countFields(labels, counts, submitLabel, submit) {
+    const fields = labels.map((label, index) => input(ctx, label, counts[index],
+      (control) => { counts[index] = control.valueAsNumber; }, limits));
+    return [ctx.el('div', { class: 'alpha-import-controls' }, ...fields),
+      ctx.el('div', { class: 'toolbar' }, action(ctx, submitLabel, submit, 'primary'),
+        action(ctx, '取り消し', changes.cancelCounts))];
+  }
+
   if (pendingCounts) {
-    const fields = draft.pages.map((_, page) => input(ctx, redoPageName(page) + 'の設問数',
-      pendingCounts[page] ?? 0, (control) => { pendingCounts[page] = control.valueAsNumber; },
-      { type: 'number', min: 0, max: redoCountLimit, step: 1 }));
-    panel.append(ctx.el('div', { class: 'alpha-import-controls' }, ...fields),
-      ctx.el('div', { class: 'toolbar' }, action(ctx, '設問数を反映', changes.applyCounts, 'primary'),
-        action(ctx, '取り消し', changes.cancelCounts)));
+    panel.append(...countFields(draft.pages.map((_, page) => redoPageName(page) + 'の大問数'),
+      pendingCounts, '大問数を反映', changes.applyCounts));
+  } else if (pendingSubcounts) {
+    panel.append(...countFields(problems.map((problem) => redoDisplayLabel(problem) + 'の小問数'),
+      pendingSubcounts, '小問数を反映', changes.applySubcounts));
   } else {
-    panel.append(action(ctx, '設問数を設定', changes.editCounts));
+    panel.append(ctx.el('div', { class: 'toolbar' }, action(ctx, '大問数を設定', changes.editCounts),
+      problems.length && action(ctx, '小問数を設定', changes.editSubcounts)));
   }
-  if (problems.length) {
-    const options = problems.map((problem) => {
-      const step = missingRedoStep(draft, problem);
-      const status = step === 'problem' ? '問題未指定' : step === 'answer' ? '解答欄未指定' : '登録済み';
-      return [problem.id, problem.label + ' · ' + status];
-    });
-    panel.append(select(ctx, '解き直しの設問', [['', '設問を選ぶ'], ...options],
-      active?.id, changes.selectProblem, { 'data-alpha-redo-select': 'true' }));
-    const stop = active ? action(ctx, '通常の範囲登録に戻る', () => changes.selectProblem(''))
-      : unfinished && action(ctx, '設問の登録を再開', () => changes.selectProblem(unfinished.id), 'primary');
-    if (stop) panel.append(stop);
+
+  if (problems.length && (!pendingSubcounts || problems.some((problem) => problem.subquestions))) {
+    panel.append(redoRegistrationGrid(ctx, draft, active, changes.selectTarget));
   }
+  if (active) panel.append(action(ctx, '通常の範囲登録に戻る', () => changes.selectTarget(null)));
   return panel;
 }
 
-function editRedoProblemRect(ctx, problem, refreshBox) {
+function editRedoImageRect(ctx, rect, title, refreshBox) {
   const fields = [['x', '左'], ['y', '上'], ['w', '幅'], ['h', '高さ']].map(([key, label]) =>
-    input(ctx, '問題の' + label + '（%）', Number((problem[key] * 100).toFixed(2)), (control) => {
+    input(ctx, label + '（%）', Number((rect[key] * 100).toFixed(2)), (control) => {
       if (!Number.isFinite(control.valueAsNumber)) return;
-      setBoxCoordinate(problem, key, control.valueAsNumber);
+      setBoxCoordinate(rect, key, control.valueAsNumber);
       refreshBox();
     }, { type: 'number', min: 0, max: 100, step: 'any' }));
-  return ctx.el('div', { class: 'stack' }, ctx.el('h3', {}, problem.label + 'の問題範囲'),
+  return ctx.el('div', { class: 'stack' }, ctx.el('h3', {}, title),
     ctx.el('div', { class: 'alpha-import-controls alpha-import-coordinates' }, ...fields));
 }
 
-function guideRedoRegistration(ctx, active, step, allPlaced, changes) {
-  if (!active && !allPlaced) return null;
-  const prompt = !active ? 'すべての設問に問題範囲と解答欄を登録しました。'
-    : step === 'problem' ? active.label + 'の問題範囲を指定してください。'
-    : step === 'answer' ? active.label + 'の解答欄を指定してください。'
-    : active.label + 'の問題範囲と解答欄を登録しました。';
+function guideRedoRegistration(ctx, target, placed, addAtDefault, clearRect) {
+  if (!target) return null;
+  const name = redoTargetName(target);
   return ctx.el('div', { class: 'stack alpha-redo-registration-guide' },
-    ctx.el('p', { role: 'status', 'data-alpha-redo-status': 'true' }, prompt),
-    step && ctx.el('p', { class: 'muted' }, '用紙上をドラッグして範囲を指定します。'),
+    ctx.el('p', { role: 'status', 'data-alpha-redo-status': 'true' },
+      name + (placed ? 'を登録済みです。ドラッグして範囲を変更できます。' : 'をドラッグで指定してください。')),
     ctx.el('div', { class: 'toolbar' },
-      step === 'problem' && action(ctx, '問題の位置を入力', changes.addAtDefault),
-      step === 'answer' && action(ctx, '解答欄の位置を入力', changes.addAtDefault),
-      changes.addPreviousAnswer && action(ctx, '直前の設問に解答欄を追加', changes.addPreviousAnswer),
-      active && !step && action(ctx, '解答欄を追加', () => changes.setRedoStep('answer')),
-      active && !step && changes.resumeRedo && action(ctx, '次の未登録へ', changes.resumeRedo),
-      active && step !== 'problem' && action(ctx, '問題範囲を指定し直す', () => changes.setRedoStep('problem')),
-      active && step !== 'problem' && action(ctx, '問題範囲を解除', changes.clearRedoRect)));
+      !placed && action(ctx, '位置を入力して登録', addAtDefault),
+      placed && target.kind !== 'answer' && action(ctx, '画像の範囲を解除', clearRect)));
 }
-
 export function renderTemplate(ctx, id) {
   const current = ctx.state.templates.find((template) => template.id === id);
   const draft = current ? structuredClone(current) : {
     id: ctx.uid(), name: '', subject: '', grade: '', criteria: [], pages: [], regions: [],
   };
+  migrateRedoSubquestions(draft, ctx.uid);
   let pageIndex = 0;
   let selectedId = '';
   let drawingKind = 'answer';
-  let redoId = '';
-  let redoStep = '';
+  let activeTarget = null;
   let pendingCounts = null;
+  let pendingSubcounts = null;
   let busy = false;
   const view = mount(ctx);
-
-  function activateRedo(problem, keepRegion = false) {
-    redoId = problem?.id ?? '';
-    redoStep = '';
-    if (problem) pageIndex = problem.page;
-    if (!keepRegion) selectedId = '';
-  }
+  const subcounts = () => redoProblems(draft).map((problem) => problem.subquestions?.length ?? 1);
 
   function applyRedoCounts() {
-    if (draft.pages.some((_, page) => !Number.isInteger(pendingCounts[page]) ||
-      pendingCounts[page] < 0 || pendingCounts[page] > redoCountLimit)) {
-      ctx.message('設問数は0〜' + redoCountLimit + 'の整数を入力してください。', true);
+    if (!pendingCounts.every(validRedoCount)) {
+      ctx.message('大問数は0〜' + redoCountLimit + 'の整数を入力してください。', true);
       return;
     }
     if (!setRedoProblemCounts(draft, pendingCounts, ctx.uid)) {
-      ctx.message('登録済みの設問を減らすには、問題範囲を解除し、対応する解答欄の紐づけを外してください。', true);
+      ctx.message('登録済みの大問を減らすには、対象の画像範囲を解除し、解答欄の紐づけを外してください。', true);
       return;
     }
     pendingCounts = null;
-    const problems = redoProblems(draft);
-    activateRedo(problems.find((problem) => missingRedoStep(draft, problem)) ?? problems[0]);
+    pendingSubcounts = redoProblems(draft).length ? subcounts() : null;
+    activeTarget = null;
+    selectedId = '';
+    paint();
+  }
+
+  function applyRedoSubcounts() {
+    if (!pendingSubcounts.every(validRedoCount)) {
+      ctx.message('小問数は0〜' + redoCountLimit + 'の整数を入力してください。', true);
+      return;
+    }
+    if (!setRedoSubquestionCounts(draft, pendingSubcounts, ctx.uid)) {
+      ctx.message('登録済みの小問を減らすには、対象の画像範囲を解除し、解答欄の紐づけを外してください。', true);
+      return;
+    }
+    pendingSubcounts = null;
+    activeTarget = null;
+    selectedId = '';
     paint();
   }
 
@@ -796,7 +909,8 @@ export function renderTemplate(ctx, id) {
         pageIndex = draft.pages.length;
         draft.pages.push(...pages);
         pendingCounts?.push(...pages.map(() => 0));
-        activateRedo(null);
+        activeTarget = null;
+        selectedId = '';
       },
     });
     const teacherPanel = pdfPanel({
@@ -878,56 +992,37 @@ export function renderTemplate(ctx, id) {
 
     const title = heading(ctx, current ? '原本を編集' : '新しい原本');
     const navigation = ctx.el('div', { class: 'toolbar' }, action(ctx, '原本一覧に戻る', () => ctx.go('templates')), save);
-    const problems = redoProblems(draft);
-    const active = problems.find(({ id }) => id === redoId);
-    const step = active ? redoStep || missingRedoStep(draft, active) : '';
-    const unfinished = problems.find((problem) => missingRedoStep(draft, problem));
-    const allPlaced = draft.pages.length <= 2 && problems.length > 0 && !unfinished;
-    const selectedRegion = draft.regions.find(({ id }) => id === selectedId);
-    const previous = problems.find(({ id }) => id === selectedRegion?.redoProblemId && id !== redoId);
-    const registration = draft.pages.length ? redoRegistrationPanel(ctx, draft, active, pendingCounts, {
+    const registration = draft.pages.length ? redoRegistrationPanel(ctx, draft, activeTarget, pendingCounts, pendingSubcounts, {
       editCounts() {
-        pendingCounts = draft.pages.map((_, page) => problems.filter((problem) => problem.page === page).length);
+        pendingCounts = draft.pages.map((_, page) => redoProblems(draft).filter((problem) => problem.page === page).length);
         paint();
       },
-      cancelCounts() { pendingCounts = null; paint(); },
+      editSubcounts() { pendingSubcounts = subcounts(); paint(); },
+      cancelCounts() { pendingCounts = null; pendingSubcounts = null; paint(); },
       applyCounts: applyRedoCounts,
-      selectProblem(problemId) { activateRedo(problems.find(({ id }) => id === problemId)); paint(); },
+      applySubcounts: applyRedoSubcounts,
+      selectTarget(target) {
+        activeTarget = target;
+        selectedId = '';
+        if (target) pageIndex = redoTargetRect(draft, target)?.page ?? target.problem.page;
+        paint();
+        if (target) (ctx.sidebar ?? view).querySelector?.('.alpha-redo-target[aria-pressed="true"]')?.focus({ preventScroll: true });
+      },
     }) : null;
-    const pagePanel = draft.pages.length ? templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, active, step, allPlaced, {
+    const pagePanel = draft.pages.length ? templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, activeTarget, {
       repaint: paint,
-      addPreviousAnswer: draft.pages.length <= 2 && previous ? () => {
-        activateRedo(previous);
-        redoStep = 'answer';
-        paint();
-      } : null,
-      resumeRedo: unfinished ? () => { activateRedo(unfinished); paint(); } : null,
-      setPage(index) { pageIndex = index; activateRedo(null); pendingCounts = null; paint(); },
-      setKind(kind) { drawingKind = kind; },
-      setRegion(regionId) { selectedId = regionId; paint(); },
-      setRedoStep(value) { redoStep = value; if (value === 'problem') selectedId = ''; paint(); },
-      setRedoRect(rect) {
-        Object.assign(active, rect);
-        redoStep = '';
+      setPage(index, changedStructure = false) {
+        pageIndex = index;
+        activeTarget = null;
         selectedId = '';
-        paint();
-      },
-      clearRedoRect() {
-        for (const key of ['x', 'y', 'w', 'h']) delete active[key];
-        redoStep = '';
-        selectedId = '';
-        paint();
-      },
-      completeRedoAnswer(regionId, firstAnswer) {
-        selectedId = regionId;
-        redoStep = '';
-        if (firstAnswer) {
-          const index = problems.indexOf(active);
-          const remaining = [...problems.slice(index + 1), ...problems.slice(0, index)];
-          activateRedo(remaining.find((problem) => missingRedoStep(draft, problem)), true);
+        if (changedStructure) {
+          pendingCounts = null;
+          pendingSubcounts = null;
         }
         paint();
       },
+      setKind(kind) { drawingKind = kind; },
+      setRegion(regionId) { activeTarget = null; selectedId = regionId; paint(); },
     }) : null;
     if (ctx.sidebar) {
       ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation),
@@ -943,56 +1038,69 @@ export function renderTemplate(ctx, id) {
   paint();
 }
 
-function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, active, step, allPlaced, changes) {
+function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, target, changes) {
   const page = draft.pages[pageIndex];
-  const editable = !active || Boolean(step);
-  const { stage, layer } = pagePreview(ctx, page, `原本 ${pageIndex + 1}ページ目`, editable ? 'is-editable' : '');
+  const { stage, layer } = pagePreview(ctx, page, `原本 ${pageIndex + 1}ページ目`,
+    'alpha-import-original-preview is-editable', undefined, 1800);
   const regions = draft.regions.filter((region) => region.page === pageIndex);
-  const region = draft.regions.find(({ id }) => id === selectedId);
+  const targetRect = target ? redoTargetRect(draft, target) : null;
+  const region = target?.kind === 'answer' ? targetRect : draft.regions.find(({ id }) => id === selectedId);
   const selectRegion = (id) => changes.setRegion(id);
   const model = region?.kind === 'answer' && draft.practiceModelPages?.length ? teacherModelPreview(ctx, draft, region) : null;
-  const placedPrompt = active && validPageRect(draft.pages, active);
+
   const refreshBox = () => {
-    if (placedPrompt) {
-      drawEmphasis(ctx, layer, [...regions, { ...active, kind: 'redo-problem' }], selectedId);
-    } else {
-      drawEmphasis(ctx, layer, regions, selectedId, active ? undefined : selectRegion);
+    const highlights = [...regions];
+    let selected = region?.id;
+    if (target && target.problem.page === pageIndex) {
+      const { problem, subquestion } = target;
+      if (validPageRect(draft.pages, problem)) {
+        const id = 'redo-problem-' + problem.id;
+        highlights.push({ ...problem, id, label: redoDisplayLabel(problem), kind: 'redo-problem' });
+        if (target.kind === 'problem') selected = id;
+      }
+      if (subquestion && redoSubquestionPlaced(draft, problem, subquestion)) {
+        const id = 'redo-subquestion-' + subquestion.id;
+        highlights.push({ ...subquestion, id, kind: 'redo-subquestion' });
+        if (target.kind === 'subquestion') selected = id;
+      }
     }
+    drawEmphasis(ctx, layer, highlights, selected, target ? undefined : selectRegion);
     model?.refresh();
   };
   refreshBox();
 
   let nextKind = drawingKind;
   const addRegion = (rectangle) => {
-    if (step === 'problem') {
-      changes.setRedoRect(rectangle);
+    if (targetRect) {
+      Object.assign(targetRect, rectangle);
+      changes.repaint();
       return;
     }
-    const kind = step === 'answer' ? 'answer' : nextKind;
+    const kind = target ? 'answer' : nextKind;
     const id = ctx.uid();
     const answers = draft.regions.filter((item) => item.kind === 'answer');
     const entry = {
       id, page: pageIndex, kind, ...rectangle, label: kind === 'answer' ? String(answers.length + 1) : '',
       answer: '', points: 1, criterion: '', scope: '', practice: true,
     };
-    if (step === 'answer') {
-      const linked = answers.filter(({ redoProblemId }) => redoProblemId === active.id);
-      const used = new Set(linked.map(({ label }) => label));
-      let number = linked.length + 1;
-      entry.label = number === 1 ? active.label : `${active.label}（解答${number}）`;
-      while (used.has(entry.label)) entry.label = `${active.label}（解答${++number}）`;
-      entry.redoProblemId = active.id;
+    if (target) {
+      entry.label = redoDisplayLabel(target.problem) + ' ' + target.subquestion.label;
+      entry.redoProblemId = target.problem.id;
+      entry.redoSubquestionId = target.subquestion.id;
       draft.regions.push(entry);
-      changes.completeRedoAnswer(id, !linked.length);
+      changes.repaint();
     } else {
       draft.regions.push(entry);
       changes.setRegion(id);
     }
   };
-  if (editable) attachBoxDrawing(ctx, stage, layer, addRegion);
+  attachBoxDrawing(ctx, stage, layer, addRegion);
   const addAtDefault = () => addRegion({ x: .1, y: .1, w: .25, h: .08 });
-  const guide = guideRedoRegistration(ctx, active, step, allPlaced, { ...changes, addAtDefault });
-
+  const placed = target && redoTargetPlaced(draft, target, targetRect);
+  const guide = guideRedoRegistration(ctx, target, placed, addAtDefault, () => {
+    for (const key of ['x', 'y', 'w', 'h']) delete targetRect[key];
+    changes.repaint();
+  });
   const rotate = (degrees) => {
     rotateTemplatePage(draft, pageIndex, degrees);
     changes.repaint();
@@ -1000,10 +1108,10 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, activ
   const dimensions = ctx.media.pageSize(page);
   const orientation = dimensions.width > dimensions.height ? 'landscape' : 'portrait';
   const previous = action(ctx, '前へ移動', () => {
-    if (moveTemplatePage(draft, pageIndex, pageIndex - 1)) changes.setPage(pageIndex - 1);
+    if (moveTemplatePage(draft, pageIndex, pageIndex - 1)) changes.setPage(pageIndex - 1, true);
   });
   const next = action(ctx, '後ろへ移動', () => {
-    if (moveTemplatePage(draft, pageIndex, pageIndex + 1)) changes.setPage(pageIndex + 1);
+    if (moveTemplatePage(draft, pageIndex, pageIndex + 1)) changes.setPage(pageIndex + 1, true);
   });
   previous.disabled = pageIndex === 0;
   next.disabled = pageIndex === draft.pages.length - 1;
@@ -1020,40 +1128,39 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, activ
         if ((regions.length || redoProblems(draft).some((problem) => problem.page === pageIndex)) &&
           !globalThis.confirm('このページと登録した範囲を削除しますか。')) return;
         removeTemplatePage(draft, pageIndex);
-        changes.setPage(Math.max(0, Math.min(pageIndex, draft.pages.length - 1)));
+        changes.setPage(Math.max(0, Math.min(pageIndex, draft.pages.length - 1)), true);
       }, 'danger'));
   const paperSize = printSizeFields(ctx, page, changes.repaint);
   const regionKind = select(ctx, '追加する範囲', regionKinds, nextKind, (kind) => {
     nextKind = kind;
     changes.setKind(kind);
   });
-  const instructions = !active && ctx.el('p', { class: 'muted' }, '用紙上をドラッグして範囲を追加します。');
-  const shownRegions = active ? draft.regions.filter((item) => item.redoProblemId === active.id) : regions;
-  const regionList = ctx.el('div', { class: 'stack alpha-import-region-list' },
-    ctx.el('h3', {}, active ? active.label + 'の解答欄' : '登録した範囲'),
-    shownRegions.length ? ctx.el('div', { class: 'alpha-import-region-choices' }, ...shownRegions.map((item) =>
+  const instructions = !target && ctx.el('p', { class: 'muted' }, '用紙上をドラッグして範囲を追加します。');
+  const regionEditor = region && editRegion(ctx, draft, region, changes.repaint, refreshBox);
+  const regionList = !target && ctx.el('div', { class: 'stack alpha-import-region-list' },
+    ctx.el('h3', {}, '登録した範囲'),
+    regions.length ? ctx.el('div', { class: 'alpha-import-region-choices' }, ...regions.map((item) =>
       action(ctx, `${regionLabel(item)} · ${regionKinds.find(([kind]) => kind === item.kind)?.[1] ?? '範囲'}`,
         () => selectRegion(item.id), item.id === selectedId ? 'primary' : '')))
-      : ctx.el('p', { class: 'muted' }, active ? '解答欄は未登録です。' : 'このページの範囲は未登録です。'),
-    !active && action(ctx, '位置を入力して追加', addAtDefault),
-    region && ((active && region.redoProblemId !== active.id) || region.page !== pageIndex) &&
-      ctx.el('p', { class: 'muted' }, '直前の解答欄 · ' + regionLabel(region)),
-    region && editRegion(ctx, draft, region, changes.repaint, refreshBox));
-  const cropFields = placedPrompt && editRedoProblemRect(ctx, active, refreshBox);
+      : ctx.el('p', { class: 'muted' }, 'このページの範囲は未登録です。'),
+    action(ctx, '位置を入力して追加', addAtDefault),
+    regionEditor);
+  const cropFields = placed && target.kind !== 'answer' &&
+    editRedoImageRect(ctx, targetRect, redoTargetName(target), refreshBox);
+  const targetEditor = target && regionEditor && ctx.el('div', { class: 'stack alpha-import-region-list' }, regionEditor);
   if (ctx.sidebar) {
     return {
       controls: ctx.el('section', { class: 'panel stack alpha-import-side-controls' }, ctx.el('h2', {}, 'ページと範囲'),
-        pageControls, !active && regionKind, regionList, cropFields, paperSize),
+        pageControls, !target && regionKind, regionList, cropFields, targetEditor, paperSize),
       content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, `原本 ${pageIndex + 1} / ${draft.pages.length} ページ`),
         guide, model?.panel, instructions, stage),
     };
   }
   return { content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, 'ページと範囲'),
     pageControls, paperSize, guide, model?.panel, ctx.el('div', { class: 'alpha-import-editor' },
-      ctx.el('div', { class: 'stack' }, !active && regionKind, instructions, stage),
-      ctx.el('div', { class: 'stack' }, regionList, cropFields))) };
+      ctx.el('div', { class: 'stack' }, !target && regionKind, instructions, stage),
+      ctx.el('div', { class: 'stack' }, regionList, cropFields, targetEditor))) };
 }
-
 function japaneseYear(date = new Date()) {
   return String(date.getFullYear() - (date.getMonth() < 3 ? 1 : 0));
 }

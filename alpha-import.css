@@ -71,6 +71,10 @@
   overflow: hidden;
 }
 
+.workspace-main[data-view="template"] .alpha-import-original-preview {
+  width: 100%;
+}
+
 .alpha-import-page.is-editable {
   touch-action: none;
   cursor: crosshair;
@@ -266,6 +270,107 @@ button.alpha-import-box {
   border-color: var(--accent-dark);
   border-style: dashed;
   background: rgb(73 137 206 / .08);
+}
+
+.alpha-import-box.is-redo-subquestion {
+  border-color: #704987;
+  background: rgb(112 73 135 / .10);
+}
+
+.alpha-redo-grid {
+  container-type: inline-size;
+}
+
+.alpha-redo-grid,
+.alpha-redo-side,
+.alpha-redo-subquestions {
+  display: grid;
+  min-width: 0;
+  gap: .5rem;
+}
+
+.alpha-redo-side + .alpha-redo-side {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: .65rem;
+  margin-block-start: .2rem;
+}
+
+.alpha-redo-problem-grid {
+  display: grid;
+  min-width: 0;
+  gap: .5rem;
+  padding: .55rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.alpha-redo-problem-header,
+.alpha-redo-subquestion {
+  display: grid;
+  min-width: 0;
+  gap: .4rem;
+  align-items: stretch;
+}
+
+.alpha-redo-problem-header {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: center;
+}
+
+.alpha-redo-subquestion {
+  grid-template-columns: 4rem repeat(2, minmax(0, 1fr));
+}
+
+.alpha-redo-subquestion-label {
+  align-self: center;
+  font-size: .85rem;
+  font-weight: 650;
+}
+
+.alpha-redo-grid-cell {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  min-height: 2.75rem;
+  min-width: 0;
+  gap: .15rem;
+  padding: .38rem .5rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.alpha-redo-grid-label {
+  font-size: .87rem;
+}
+
+.alpha-redo-grid-state {
+  color: var(--muted);
+  font-size: .75rem;
+}
+
+button.alpha-redo-grid-cell[data-registered="true"] {
+  background: var(--green-light);
+  border-color: #bad6c8;
+}
+
+.alpha-redo-grid-cell[data-registered="true"] .alpha-redo-grid-state {
+  color: var(--green);
+}
+
+button.alpha-redo-grid-cell[aria-pressed="true"] {
+  background: var(--accent-light);
+  border-color: var(--accent-dark);
+  box-shadow: inset 0 0 0 1px var(--accent-dark);
+}
+
+@container (max-width: 20rem) {
+  .alpha-redo-subquestion {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .alpha-redo-subquestion-label {
+    grid-column: 1 / -1;
+  }
 }
 
 .alpha-redo-registration-guide {

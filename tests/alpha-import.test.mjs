@@ -166,6 +166,10 @@ class ViewNode {
     this.children = children;
   }
 
+  remove() {
+    this.isConnected = false;
+  }
+
   setAttribute(key, value) {
     this.attrs[key] = value;
   }
@@ -207,6 +211,18 @@ const control = (context, tag, text) => context.root.find((node) => node.tag ===
 const fieldInput = (context, label) => context.root.find((node) =>
   node.tag === 'label' && node.textContent.startsWith(label))?.find((node) => node.tag === 'input');
 const fileInput = (context) => context.root.find((node) => node.tag === 'input' && node.attrs.type === 'file');
+const exactField = (context, label) => context.root.find((node) =>
+  node.tag === 'label' && node.children[0]?.textContent === label)?.find((node) => node.tag === 'input');
+
+async function drawOnOriginal(context) {
+  const stage = context.root.find((node) => node.attrs.class?.includes('alpha-import-original-preview'));
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
+  stage.setPointerCapture = () => {};
+  const pointer = { pointerId: 1, button: 0, target: { closest: () => null } };
+  await stage.fire('pointerdown', { ...pointer, clientX: 20, clientY: 25 });
+  await stage.fire('pointerup', { ...pointer, clientX: 45, clientY: 50 });
+}
+
 const originalPage = { id: 'page', width: 840, height: 1188, mmWidth: 210, mmHeight: 297, dataUrl: 'data:image/png;base64,AA==' };
 
 test('registers an original PDF under the entered template name', async () => {
@@ -476,51 +492,128 @@ test('a shorter replacement model PDF clears an invalid manual page without gues
   assert.equal(flow.practiceModelSource(saved, saved.regions[0]), null);
 });
 
-test('setup creates numbered front and back slots and advances from a crop to a linked answer then the next page', async () => {
+test('builds a front and back grid and updates the selected image or answer in any order', async () => {
   const template = { id: 'source', name: '架空テスト', subject: '', grade: '', criteria: [], regions: [],
     pages: [originalPage, { ...originalPage, id: 'back' }] };
   const context = viewContext({ templates: [template], classes: [], sessions: [] });
   const click = (label) => control(context, 'button', label).fire('click');
   const status = () => context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-redo-status'))?.textContent;
+  const grid = (page, number) => context.root.find((node) =>
+    node.attrs['data-alpha-redo-page'] === String(page) && node.attrs['data-alpha-redo-problem-number'] === String(number));
+  const target = (type, page, number, child) => {
+    const row = grid(page, number);
+    const group = child ? row.find((node) => node.attrs['data-alpha-redo-subquestion-number'] === String(child)) : row;
+    return group.find((node) => node.attrs['data-alpha-redo-target'] === type);
+  };
   const setCount = async (label, value) => {
     const field = fieldInput(context, label);
     field.valueAsNumber = value;
     await field.fire('input');
   };
   renderTemplate(context, 'source');
-  await click('設問数を設定');
-  await setCount('表の設問数', 1);
-  await setCount('裏の設問数', 1);
-  await click('設問数を反映');
+  await click('大問数を設定');
+  await setCount('表の大問数', 1);
+  await setCount('裏の大問数', 1);
+  await click('大問数を反映');
+  await setCount('表の大問1の小問数', 2);
+  await setCount('裏の大問1の小問数', 1);
+  await click('小問数を反映');
 
-  assert.equal(status(), '表の問1の問題範囲を指定してください。');
-  await click('問題の位置を入力');
-  assert.equal(status(), '表の問1の解答欄を指定してください。');
-  await click('解答欄の位置を入力');
-  assert.equal(status(), '裏の問1の問題範囲を指定してください。');
-  await click('問題の位置を入力');
-  await click('解答欄の位置を入力');
-  assert.equal(status(), 'すべての設問に問題範囲と解答欄を登録しました。');
+  await target('answer', 0, 1, 2).fire('click');
+  await click('小問数を設定');
+  await setCount('表の大問1の小問数', 1);
+  await click('小問数を反映');
+  assert.equal(status(), undefined);
+  assert.equal(grid(0, 1).find((node) => node.attrs['data-alpha-redo-subquestion-number'] === '2'), null);
+  await click('小問数を設定');
+  await setCount('表の大問1の小問数', 2);
+  await click('小問数を反映');
+  assert.equal(target('answer', 1, 1, 1).attrs['data-registered'], 'false');
+  await target('answer', 1, 1, 1).fire('click');
+  assert.match(status(), /裏の大問1.*小問1.*解答欄/);
+  await click('位置を入力して登録');
+  assert.equal(target('answer', 1, 1, 1).attrs['data-registered'], 'true');
+  assert.equal(target('answer', 1, 1, 1).attrs['aria-pressed'], 'true');
+  const model = exactField(context, '模範解答');
+  model.value = '指定済みの解答';
+  await model.fire('input');
 
-  const chooser = context.root.find((node) => Boolean(node.attrs['data-alpha-redo-select']));
-  chooser.value = chooser.children.find((option) => option.textContent.startsWith('表の問1')).attrs.value;
-  await chooser.fire('change');
-  await click('解答欄を追加');
-  await click('解答欄の位置を入力');
+  await target('subquestion', 0, 1, 2).fire('click');
+  await click('位置を入力して登録');
+  assert.equal(target('subquestion', 0, 1, 2).attrs['data-registered'], 'true');
+  assert.equal(target('problem', 0, 1).attrs['data-registered'], 'false');
+  await target('problem', 0, 1).fire('click');
+  await click('位置を入力して登録');
+  assert.equal(target('problem', 0, 1).attrs['data-registered'], 'true');
+  assert.equal(target('subquestion', 0, 1, 1).attrs['data-registered'], 'false');
+
+  await target('answer', 1, 1, 1).fire('click');
+  assert.equal(exactField(context, '模範解答').value, '指定済みの解答');
+  await drawOnOriginal(context);
   await click('通常の範囲登録に戻る');
   await click('位置を入力して追加');
   await click('原本を保存');
 
   const saved = context.state.templates[0];
-  assert.deepEqual(saved.redoProblems.map(({ label, page, x, y, w, h }) => [label, page, x, y, w, h]), [
-    ['表の問1', 0, .1, .1, .25, .08], ['裏の問1', 1, .1, .1, .25, .08],
+  const [front, back] = saved.redoProblems;
+  assert.deepEqual([front.label, front.page, front.x, front.subquestions[1].x], ['表の大問1', 0, .1, .1]);
+  assert.deepEqual([back.label, back.page, back.x, back.subquestions[0].x], ['裏の大問1', 1, undefined, undefined]);
+  assert.equal(saved.regions.length, 2);
+  assert.equal(saved.regions[0].x, .20);
+  assert.equal(saved.regions[0].answer, '指定済みの解答');
+  assert.deepEqual(saved.regions.map(({ redoProblemId, redoSubquestionId, page }) => [redoProblemId, redoSubquestionId, page]), [
+    [back.id, back.subquestions[0].id, 1], [undefined, undefined, 1],
   ]);
-  assert.deepEqual(saved.regions.map(({ redoProblemId, page }) => [redoProblemId, page]), [
-    [saved.redoProblems[0].id, 0], [saved.redoProblems[1].id, 1], [saved.redoProblems[0].id, 0], [undefined, 0],
-  ]);
-  assert.equal(createSession('finished', saved, {}, []).template.redoProblems[0].id, saved.redoProblems[0].id);
 });
 
+test('editing an older original maps its linked answers to separate small-question cells without changing their IDs', async () => {
+  const bounds = { x: .125, y: .25, w: .25, h: .125 };
+  const problem = { id: 'one', label: '表の問1', page: 0, ...bounds };
+  const practiceModelRegion = { page: 0, x: .2, y: .4, w: .2, h: .1 };
+  const template = { id: 'source', name: '架空テスト', subject: '', grade: '', criteria: ['知識・技能'],
+    redoProblems: [problem], pages: [originalPage],
+    regions: ['a', 'b'].map((id) => ({ id, page: 0, kind: 'answer', answer: id, points: 3, criterion: '知識・技能',
+      practiceModelRegion, redoProblemId: problem.id, ...bounds })),
+  };
+  const context = viewContext({ templates: [template], sessions: [] });
+  renderTemplate(context, 'source');
+  const activeRow = context.root.find((node) => node.attrs['data-alpha-redo-subquestion-number'] === '2');
+  const answer = activeRow?.find((node) => node.attrs['data-alpha-redo-target'] === 'answer');
+  assert.equal(answer?.attrs['data-registered'], 'true');
+  assert.equal(Object.hasOwn(problem, 'subquestions'), false);
+  await answer.fire('click');
+  await drawOnOriginal(context);
+  await control(context, 'button', '原本を保存').fire('click');
+
+  const saved = context.state.templates[0];
+  const [first, second] = saved.redoProblems[0].subquestions;
+  assert.deepEqual([first.label, second.label], ['小問1', '小問2']);
+  assert.deepEqual(saved.regions.map(({ id, redoProblemId, redoSubquestionId, points }) => [id, redoProblemId, redoSubquestionId, points]),
+    [['a', problem.id, first.id, 3], ['b', problem.id, second.id, 3]]);
+  assert.deepEqual(saved.regions[1], { ...template.regions[1], x: .2, y: .25, w: .25, h: .25,
+    redoSubquestionId: second.id });
+  assert.equal(createSession('session', saved, {}, []).template.redoProblems[0].subquestions[1].id, second.id);
+});
+
+test('changing a small-question count preserves siblings and rejects deleting crops or assigned answers', () => {
+  let id = 0;
+  const uid = () => 'slot-' + ++id;
+  const template = { pages: paper('front'), regions: [] };
+  assert.equal(flow.setRedoProblemCounts(template, [2], uid), true);
+  assert.equal(flow.setRedoSubquestionCounts(template, [2, 0], uid), true);
+  const [first, second] = template.redoProblems[0].subquestions;
+  assert.equal(template.redoProblems[1].subquestions.length, 0);
+  Object.assign(first, { x: .125, y: .25, w: .25, h: .125 });
+  template.regions.push({ id: 'answer', kind: 'answer', page: 0,
+    redoProblemId: template.redoProblems[0].id, redoSubquestionId: second.id });
+
+  const before = structuredClone(template);
+  assert.equal(flow.setRedoSubquestionCounts(template, [1, 2], uid), false);
+  assert.equal(flow.setRedoProblemCounts(template, [0], uid), false);
+  assert.deepEqual(template, before);
+  assert.equal(flow.setRedoSubquestionCounts(template, [3, 0], uid), true);
+  assert.deepEqual(template.redoProblems[0].subquestions.map(({ id }) => id), [first.id, second.id, 'slot-5']);
+});
 test('changing page counts keeps existing IDs, crops and answer links and refuses to drop populated slots', () => {
   let id = 0;
   const uid = () => 'problem-' + ++id;
@@ -532,7 +625,7 @@ test('changing page counts keeps existing IDs, crops and answer links and refuse
 
   assert.equal(flow.setRedoProblemCounts(template, [1, 2], uid), true);
   assert.deepEqual(template.redoProblems.map(({ id, label, page }) => [id, label, page]), [
-    [first.id, '表の問1', 0], [third.id, '裏の問1', 1], ['problem-4', '裏の問2', 1],
+    [first.id, '表の大問1', 0], [third.id, '裏の大問1', 1], ['problem-4', '裏の大問2', 1],
   ]);
   assert.equal(template.redoProblems.some(({ id }) => id === second.id), false);
   const before = structuredClone(template);
