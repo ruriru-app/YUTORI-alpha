@@ -163,7 +163,7 @@ test("the drag bounds leave the palette below the header and inside the viewport
   assert.deepEqual(boundPalettePosition({ left: 900, top: 697 }, { width: 280, height: 112 }, viewport),
     { left: 712, top: 580 });
 });
-function gradeView(renderGrade, { grades = {}, save = async () => {}, active, additionalRows = [], source = template, partial = {}, message = () => {} } = {}) {
+function gradeView(renderGrade, { grades = {}, save = async () => {}, active, additionalRows = [], source = template, partial = {}, message = () => {}, cohorts = [], selection = "class", go = () => {} } = {}) {
   const ownerDocument = { defaultView: { innerWidth: 1200, innerHeight: 800 }, querySelector: () => null };
   class GradeNode {
     constructor(tag, attrs = {}, children = []) {
@@ -197,11 +197,13 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, ad
   const el = (tag, attrs, ...children) => new GradeNode(tag, attrs, children);
   const row = { ...structuredClone(submitted), grades, no: 1, name: "架空児童" };
   const session = { id: "session", name: "架空テスト", template: structuredClone(source), partial, currentQuestions: { class: active },
-    cohorts: [{ classId: "class", name: "1組", rows: [row, ...additionalRows] }] };
+    cohorts: [{ classId: "class", name: "1組", rows: [row, ...additionalRows] }, ...cohorts] };
   const root = el("main", {});
-  renderGrade({ root, el, state: { sessions: [session] }, save, message, media: { crop: async () => el("canvas", {}) } },
-    "session", "class");
-  return { root, row, session, byLabel: (label) => root.find(node => node.attrs["aria-label"] === label),
+  const render = (classIds) => renderGrade({
+    root, el, state: { sessions: [session] }, save, go, message, media: { crop: async () => el("canvas", {}) },
+  }, "session", classIds);
+  render(selection);
+  return { root, row, session, render, byLabel: (label) => root.find(node => node.attrs["aria-label"] === label),
     tab: (number) => root.find(node => node.attrs.role === "tab" && node.children[0] === String(number)),
     byClass: (className, tag) => root.find(node => (!tag || node.tag === tag) && node.attrs.class?.split(" ").includes(className)) };
 }
@@ -352,6 +354,92 @@ test("question tabs show completed grading and update through mark, bulk undo an
   assert.equal(saved.tab(1).attrs["data-complete"], "true");
   assert.equal(saved.tab(2).attrs["data-complete"], "false");
 });
+test("combined grading groups unique selected classes and shares navigation and layout without losing single-class position", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const secondRow = { ...structuredClone(submitted), no: 1, name: "架空児童" };
+  const other = { ...structuredClone(submitted), no: 2, name: "対象外" };
+  const destinations = [];
+  const { root, byClass, byLabel, tab, render } = gradeView(renderGrade, {
+    active: "choice", selection: ["grade3", "class", "grade3"],
+    cohorts: [{ classId: "grade2", name: "2組", rows: [other] }, { classId: "grade3", name: "3組", rows: [secondRow] }],
+    go: (...args) => destinations.push(args),
+  });
+
+  const panel = root.find(node => node.attrs.id === "alpha-grade-answers");
+  assert.deepEqual(panel.children.map(group => group.attrs["data-alpha-grade-class"]), ["class", "grade3"]);
+  assert.deepEqual(panel.children.map(group => group.children[0].children[0]), ["1組", "3組"]);
+  assert.equal(byClass("grade-session-info").children[0].children[0], "架空テスト · 1組・3組");
+  assert.match(byClass("grade-session-info").children[1].textContent, /0 \/ 2人/);
+  const grids = panel.children.map(group => group.children[1]);
+  assert.ok(grids[0].find(node => node.attrs["aria-label"] === "1組 1番 架空児童の答案全体を開く"));
+  assert.ok(grids[1].find(node => node.attrs["aria-label"] === "3組 1番 架空児童の答案全体を開く"));
+  await root.find(node => node.tag === "button" && node.children[0] === "3組の答案の割り当て").fire("click");
+  assert.deepEqual(destinations, [["assign", { sessionId: "session", classId: "grade3" }]]);
+  assert.equal(tab(1).attrs["aria-selected"], "true");
+  const columns = byLabel("横方向の答案数");
+  columns.value = "4";
+  await columns.fire("change");
+  assert.deepEqual(grids.map(grid => grid.dataset.columns), ["4", "4"]);
+
+  const cropCard = grids.map(grid => grid.find(node => node.attrs.class === "grade-card"));
+  await cropCard[0].fire("focusin");
+  await grids[0].fire("keydown", { target: cropCard[0], key: "ArrowDown" });
+  assert.equal(cropCard[0].ownerDocument.activeElement, cropCard[1]);
+
+  await tab(3).fire("click");
+  render(["class", "grade3"]);
+  assert.equal(tab(3).attrs["aria-selected"], "true");
+  render("class");
+  assert.equal(tab(2).attrs["aria-selected"], "true");
+  assert.equal(byClass("grade-class-group"), null);
+  assert.ok(byLabel("1番 架空児童の答案全体を開く"));
+
+  render(["class", "missing"]);
+  assert.equal(byClass("grade-screen"), null);
+});
+
+test("combined palette, reset and completion only cover the selected classes", async t => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const notes = [{ text: "確認" }];
+  const secondRow = { ...structuredClone(submitted), no: 1, name: "架空児童", grades: {} };
+  const third = { ...structuredClone(submitted), no: 1, name: "対象外", grades: { written: { mark: "partial", points: 3 } } };
+  const selectedPool = { written: { mark: "ok", points: 4 } };
+  const excludedPool = { written: { mark: "ng", points: 0 } };
+  const oldConfirm = globalThis.confirm;
+  const prompts = [];
+  globalThis.confirm = text => { prompts.push(text); return true; };
+  t.after(() => { if (oldConfirm === undefined) delete globalThis.confirm; else globalThis.confirm = oldConfirm; });
+
+  const { root, row, byClass, tab } = gradeView(renderGrade, {
+    selection: ["class", "grade2"], grades: { written: { mark: "ok", points: 4, notes }, choice: { mark: "ok", points: 2 } },
+    cohorts: [{ classId: "grade2", name: "2組", rows: [secondRow], unassignedGrades: [selectedPool] },
+      { classId: "grade3", name: "3組", rows: [third], unassignedGrades: [excludedPool] }],
+  });
+  const fill = root.find(node => node.attrs["data-alpha-palette-fill"] === "ng");
+  const undo = root.find(node => Object.hasOwn(node.attrs, "data-alpha-palette-undo"));
+  assert.equal(tab(1).attrs["data-complete"], "false");
+  await fill.fire("click");
+  assert.equal(tab(1).attrs["data-complete"], "true");
+  assert.equal(secondRow.grades.written.mark, "ng");
+  assert.equal(third.grades.written.mark, "partial");
+  await undo.fire("click");
+  assert.equal(secondRow.grades.written, undefined);
+  assert.equal(tab(1).attrs["data-complete"], "false");
+  await fill.fire("click");
+
+  await byClass("grade-question-reset").fire("click");
+  assert.match(prompts[0], /1組・2組.*設問1/);
+  assert.match(prompts[0], /2人.*未割り当て1件/);
+  assert.deepEqual(row.grades.written, { points: 0, notes });
+  assert.equal(row.grades.choice.mark, "ok");
+  assert.equal(secondRow.grades.written, undefined);
+  assert.equal(selectedPool.written, undefined);
+  assert.deepEqual(third.grades.written, { mark: "partial", points: 3 });
+  assert.deepEqual(excludedPool.written, { mark: "ng", points: 0 });
+  assert.equal(tab(1).attrs["data-complete"], "false");
+  assert.equal(undo.disabled, true);
+});
+
 test("grading info and question controls are grouped in the requested order", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
   const { byClass, byLabel } = gradeView(renderGrade);

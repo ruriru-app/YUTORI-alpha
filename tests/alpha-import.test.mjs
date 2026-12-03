@@ -458,6 +458,105 @@ test('imports a class PDF and sends tentative roster assignments to review', asy
   assert.deepEqual(context.destination, { view: 'assign', args: { sessionId: session.id, classId: 'class-1' } });
 });
 
+function lateAnswerFixture() {
+  const template = { name: '両面のテスト', regions: [], pages: [originalPage, { ...originalPage, id: 'back' }] };
+  const cohort = createCohort(schoolClass([1, 2, 3, 4, 5, 6]), [
+    paper('front-1', 'back-1'), [null, null], paper('front-3', 'back-3'),
+  ], 2);
+  cohort.rows[0].confirmed = true;
+  cohort.rows[0].grades = { q: { mark: 'partial', points: 2, notes: [{ x: .2, y: .3 }] } };
+  cohort.rows[1].absent = true;
+  cohort.rows[3].absent = true;
+  cohort.rows[3].pages = paper('existing-front', null);
+  cohort.rows[4].absent = true;
+  cohort.rows[4].grades = { q: { mark: 'ng' } };
+  cohort.rows[5].absent = true;
+  cohort.unassigned = [paper('unassigned-front', 'unassigned-back')];
+  const otherClass = createCohort({ ...schoolClass([1]), id: 'class-2' }, [paper('other-front', 'other-back')], 2);
+  const session = createSession('late', template, {}, [cohort, otherClass]);
+  session.finished = true;
+  const context = viewContext({ templates: [], classes: [], sessions: [session] });
+  context.messages = [];
+  context.message = (...args) => context.messages.push(args);
+  context.commitSessionChange = async (current, next) => {
+    assert.equal(context.state.sessions[0], current);
+    context.state.sessions[0] = next;
+    context.saved = true;
+  };
+  return { context, session, cohort, otherClass };
+}
+
+test('adds one complete late PDF to the selected absent pupil without shifting the roster or its grades', async () => {
+  const { context, session, cohort, otherClass } = lateAnswerFixture();
+  flow.renderLateAnswers(context, session.id, cohort.classId);
+  const student = context.root.find((node) => node.tag === 'select' && Object.hasOwn(node.attrs, 'data-alpha-late-student'));
+  const file = fileInput(context);
+  const submit = control(context, 'button', '答案を追加');
+  assert.deepEqual(student.children.map(({ value }) => value), ['', 'student-2', 'student-6']);
+  assert.ok(submit.disabled);
+  student.value = 'student-2';
+  await student.fire('change');
+  file.files = [{ name: '追加答案.pdf', pages: paper('late-front', 'late-back') }];
+  await file.fire('change');
+  await submit.fire('click');
+
+  const saved = context.state.sessions[0];
+  const savedCohort = saved.cohorts[0];
+  const row = savedCohort.rows[1];
+  assert.deepEqual(row.pages.map(({ id, sourceFile, sourcePage }) => [id, sourceFile, sourcePage]), [
+    ['late-front', '追加答案.pdf', 1], ['late-back', '追加答案.pdf', 2],
+  ]);
+  assert.equal(row.absent, false);
+  assert.equal(row.confirmed, false);
+  assert.equal(saved.finished, false);
+  assert.equal(session.finished, true);
+  assert.equal(cohort.rows[1].absent, true);
+  assert.deepEqual(savedCohort.rows.filter((_, index) => index !== 1), cohort.rows.filter((_, index) => index !== 1));
+  assert.deepEqual(savedCohort.unassigned, cohort.unassigned);
+  assert.equal(saved.cohorts[1], otherClass);
+  assert.deepEqual(context.destination, { view: 'assign', args: { sessionId: session.id, classId: 'class-1', studentId: 'student-2' } });
+});
+
+test('rejects invalid or partial late PDFs and remains retryable after a failed save', async () => {
+  const { context, session, cohort } = lateAnswerFixture();
+  const before = structuredClone(session);
+  flow.renderLateAnswers(context, session.id, cohort.classId);
+  const student = context.root.find((node) => node.tag === 'select');
+  const file = fileInput(context);
+  const submit = control(context, 'button', '答案を追加');
+  student.value = 'student-2';
+  await student.fire('change');
+  async function attempt(pages) {
+    file.files = [{ name: '遅れて届いた答案.pdf', pages }];
+    await file.fire('change');
+    await submit.fire('click');
+  }
+  for (const pages of [paper('one'), paper('one', 'two', 'three'), paper('one', null)]) {
+    await attempt(pages);
+    assert.deepEqual(context.state.sessions, [before]);
+    assert.match(context.messages.at(-1)[0], /2ページ/);
+    assert.equal(context.saved, undefined);
+  }
+  const readPdf = context.media.readPdf;
+  context.media.readPdf = async () => { throw new Error('PDFを開けませんでした。'); };
+  await attempt([]);
+  assert.equal(context.messages.at(-1)[0], 'PDFを開けませんでした。');
+  assert.deepEqual(context.state.sessions, [before]);
+  context.media.readPdf = readPdf;
+
+  const persist = context.commitSessionChange;
+  context.commitSessionChange = async () => { throw new Error('保存失敗'); };
+  await attempt(paper('front', 'back'));
+  assert.equal(context.messages.at(-1)[0], '保存失敗');
+  assert.deepEqual(context.state.sessions, [before]);
+  assert.equal(context.destination, undefined);
+  assert.equal(submit.disabled, false);
+  context.commitSessionChange = persist;
+  await submit.fire('click');
+  assert.equal(context.saved, true);
+  assert.equal(context.state.sessions[0].cohorts[0].rows[1].absent, false);
+});
+
 test('confirms a one-page roster assignment from the review screen', async () => {
   const cohort = createCohort(schoolClass([1]), [[originalPage]], 1);
   const session = createSession('session', { name: '単元テスト', regions: [], pages: [originalPage] }, {}, [cohort]);

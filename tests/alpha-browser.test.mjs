@@ -255,6 +255,23 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await click('個票出力');
     await waitText('返却用PDFを作成');
     assert.equal(await evaluate("[...document.querySelectorAll('#workspace button')].filter(b=>b.textContent==='返却用PDFを作成').length"),1);
+    await evaluate(`(async()=>{
+      const {openStore}=await import('/alpha-store.mjs');
+      const fixture=await openStore();
+      const session=fixture.state.sessions[0];
+      const second=structuredClone(session.cohorts[0]);
+      session.cohorts.push({...second,classId:'class-2',name:'2組'});
+      await fixture.save(fixture.state);
+    })()`);
+    await cdp.call('Page.reload');
+    await waitText('漢字まとめ');
+    await click('採点');
+    assert.equal(await evaluate("document.querySelector('[data-alpha-grade-selected]')?.disabled"),true);
+    assert.equal(await evaluate("document.querySelector('[data-alpha-late-answers=class]')?.disabled"),false);
+    await evaluate("document.querySelectorAll('[data-alpha-select-class]').forEach(input=>input.click())");
+    await click('選択クラスを採点');
+    await waitText('1組・2組');
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-alpha-grade-class]'),group=>group.dataset.alphaGradeClass)"),['class','class-2']);
     await until(()=>evaluate('Boolean(navigator.serviceWorker.controller)'), 'offline cache');
     await cdp.call('Network.enable');
     await cdp.call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});

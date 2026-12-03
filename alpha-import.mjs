@@ -22,6 +22,10 @@ const hasGradeContent = (grade) => ['ok', 'ng', 'partial'].includes(grade?.mark)
 const hasGrades = (row) => Object.values(row.grades ?? {}).some(hasGradeContent);
 const pageCountFor = (cohort) => cohort.pageCount ?? cohort.rows[0]?.pages.length ?? cohort.unassigned[0]?.length ?? 1;
 
+export function lateEligibleRows(cohort) {
+  return (cohort?.rows ?? []).filter((row) => row.absent && !hasPaper(row.pages) && !hasGrades(row));
+}
+
 export function groupScanPages(scans, pageCount) {
   if (!Number.isSafeInteger(pageCount) || pageCount < 1) throw new RangeError('ページ数は1以上で指定してください。');
 
@@ -1697,6 +1701,89 @@ function showImportError(ctx, error, fallback) {
   ctx.message(error.message || fallback, true);
 }
 
+export function renderLateAnswers(ctx, sessionId, classId) {
+  const view = mount(ctx);
+  const session = ctx.state.sessions.find(({ id }) => id === sessionId);
+  const cohort = session?.cohorts.find((item) => item.classId === classId);
+  const pageCount = session?.template?.pages?.length ?? 0;
+  const eligible = lateEligibleRows(cohort);
+  const back = action(ctx, '採点一覧に戻る', () => ctx.go('grading'));
+  view.append(heading(ctx, '欠席者の答案を追加', cohort && `${session.name} · ${classLabel(cohort)}`));
+  if (ctx.sidebar) ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel stack' }, back));
+  else view.append(ctx.el('div', { class: 'toolbar' }, back));
+
+  if (!cohort || !pageCount || !eligible.length) {
+    view.append(ctx.el('p', { class: 'notice' }, !cohort || !pageCount
+      ? '答案を追加するテストとクラスを開けませんでした。'
+      : '答案を追加できる欠席者はいません。'));
+    return;
+  }
+
+  let studentId = '';
+  let busy = false;
+  const student = select(ctx, '欠席した児童', [['', '児童を選択'], ...eligible.map((row) => [row.studentId, rosterName(row)])],
+    '', (id) => {
+      studentId = id;
+      fileControl.value = '';
+      updateControls();
+    }, { 'data-alpha-late-student': '' });
+  const file = input(ctx, 'この児童の答案PDF', '', updateControls,
+    { type: 'file', accept: '.pdf,application/pdf', 'data-alpha-late-pdf': '' });
+  const fileControl = file.lastElementChild;
+  const progress = ctx.el('p', { class: 'muted', role: 'status' });
+  const submit = action(ctx, '答案を追加', addAnswer, 'primary');
+  submit.setAttribute('data-alpha-add-late-answer', '');
+  const form = ctx.el('fieldset', { class: 'alpha-import-form stack' },
+    ctx.el('p', {}, `児童1人分の答案を、原本と同じ順番の${pageCount}ページのPDFで読み込みます。`),
+    ctx.el('div', { class: 'alpha-import-controls' }, student, file), progress,
+    ctx.el('div', { class: 'toolbar alpha-import-submit' }, submit));
+  view.append(ctx.el('section', { class: 'panel' }, form));
+  updateControls();
+
+  function updateControls() {
+    form.disabled = busy;
+    back.disabled = busy;
+    fileControl.disabled = !studentId;
+    submit.disabled = busy || !studentId || fileList(fileControl).length !== 1;
+  }
+
+  function pageCountError(actual) {
+    return new Error(`答案PDFは${pageCount}ページ必要です（選んだPDFは${actual}ページです）。`);
+  }
+
+  async function addAnswer() {
+    const files = fileList(fileControl);
+    const row = eligible.find((candidate) => candidate.studentId === studentId);
+    if (busy || !row || files.length !== 1) return;
+    const [pdf] = files;
+    busy = true;
+    updateControls();
+    try {
+      const scans = await ctx.media.readPdf(pdf, (done, total) => {
+        if (total !== pageCount) throw pageCountError(total);
+        progress.textContent = `答案を読み込み中（${done}/${total}ページ）`;
+      });
+      if (!view.isConnected) return;
+      if (scans.length !== pageCount || scans.some((page) => !page)) throw pageCountError(scans.filter(Boolean).length);
+      if (!lateEligibleRows(cohort).includes(row)) throw new Error('追加先の欠席状況を確認し、画面を開き直してください。');
+      const pages = scans.map((page, index) => ({ ...page, sourceFile: pdf.name, sourcePage: index + 1 }));
+      const rows = cohort.rows.map((candidate) => candidate === row
+        ? { ...candidate, pages, absent: false, confirmed: false } : candidate);
+      const nextSession = { ...session, finished: false, cohorts: session.cohorts.map((candidate) =>
+        candidate === cohort ? { ...candidate, rows } : candidate) };
+      await ctx.commitSessionChange(session, nextSession);
+      ctx.message('答案を追加しました。内容を確認してから確定してください。');
+      if (view.isConnected) ctx.go('assign', { sessionId, classId, studentId: row.studentId });
+    } catch (error) {
+      showImportError(ctx, error, '欠席者の答案を追加できませんでした。');
+    } finally {
+      busy = false;
+      progress.textContent = '';
+      updateControls();
+    }
+  }
+}
+
 export function renderNewSession(ctx, templateId, existingSessionId) {
   const existing = ctx.state.sessions.find((session) => session.id === existingSessionId);
   const templates = ctx.state.templates.filter((template) => template.pages.length);
@@ -2209,7 +2296,7 @@ function createAssignmentDrag(ctx, view, canStart, canDrop, drop) {
   return { bind, cancel, consumeClick };
 }
 
-export function renderAssignments(ctx, sessionId, classId) {
+export function renderAssignments(ctx, sessionId, classId, studentId) {
   const view = mount(ctx);
   const session = ctx.state.sessions.find(({ id }) => id === sessionId);
   const cohort = session?.cohorts.find((item) => item.classId === classId) ?? session?.cohorts[0];
@@ -2221,7 +2308,9 @@ export function renderAssignments(ctx, sessionId, classId) {
     return;
   }
 
-  let active;
+  const addedIndex = studentId == null ? -1 : cohort.rows.findIndex((row) =>
+    row.studentId === studentId && !row.absent && hasPaper(row.pages));
+  let active = addedIndex < 0 ? undefined : { row: addedIndex };
   let swapRow = null;
   let busy = false;
   let observer;
@@ -2312,6 +2401,8 @@ export function renderAssignments(ctx, sessionId, classId) {
       action(ctx, '採点一覧に戻る', () => ctx.go('grading')),
       session.cohorts.length > 1 && select(ctx, 'クラス', session.cohorts.map((item) => [item.classId, classLabel(item)]),
         cohort.classId, (id) => ctx.go('assign', { sessionId, classId: id })),
+      lateEligibleRows(cohort).length > 0 && action(ctx, '欠席者の答案を追加', () =>
+        ctx.go('lateAnswers', { sessionId, classId: cohort.classId })),
       grade);
 
     const duplicateImages = duplicateScanImages(cohort);

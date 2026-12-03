@@ -89,6 +89,8 @@ img,canvas {max-width:100%}
 .template-card {display:grid;gap:.65rem;align-content:start;border-top:4px solid var(--accent)}
 .template-card h2 {overflow-wrap:anywhere}
 .toolbar {display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0}
+.grade-class-choice {display:inline-flex;align-items:center;gap:.45rem;min-height:2.4rem;cursor:pointer}
+.grade-class-choice > input {inline-size:1.1rem;block-size:1.1rem;margin:0;accent-color:var(--accent-dark)}
 .split {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(255px,1fr);align-items:start;gap:1rem}
 .fields {display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
 .field {display:grid;align-content:start;gap:.34rem;min-width:0}
@@ -154,6 +156,9 @@ legend {font-weight:650}
 .grade-session-info > p {margin-top:0;color:var(--muted);font-size:.86rem}
 .grade-screen > .grade-layout:not(.panel) {container-type:inline-size;grid-template-columns:minmax(0,1fr);gap:.58rem}
 .grade-screen [role="tabpanel"] {min-width:0}
+.grade-screen [role="tabpanel"]:has(> .grade-class-group) {display:grid;gap:1rem}
+.grade-class-group {display:grid;gap:.42rem;min-width:0}
+.grade-class-heading {padding:.4rem .65rem;border-radius:7px;background:var(--accent-light);color:var(--accent-dark);font-size:.98rem}
 .grade-question-toolbar {display:grid;grid-template-columns:minmax(0,1fr);gap:.18rem;min-width:0;padding:.42rem .65rem .3rem}
 .grade-question-settings {
   display:flex;
