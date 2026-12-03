@@ -628,6 +628,11 @@ function criterionError(template) {
   return question ? `${question.label ? `「${question.label}」` : '解答欄'}の観点を選択してください。` : '';
 }
 
+function removeTemplateRegion(template, region) {
+  saveLinkedRubric(template, region);
+  template.regions = template.regions.filter(({ id }) => id !== region.id);
+}
+
 function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria) {
   const linked = region.kind === 'answer' ? redoSlotForRegion(draft, region) : null;
   const criterionChoices = (label, allLabel) => select(ctx, label,
@@ -718,8 +723,7 @@ function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria) {
     ...fields,
     ctx.el('div', { class: 'alpha-import-controls alpha-import-coordinates' }, ...coordinates),
     action(ctx, 'この範囲を削除', () => {
-      saveLinkedRubric(draft, region);
-      draft.regions = draft.regions.filter((other) => other.id !== region.id);
+      removeTemplateRegion(draft, region);
       repaint();
     }, 'danger'));
 }
@@ -1302,16 +1306,16 @@ export function renderTemplate(ctx, id) {
         ctx.el('div', { id: panelId, class: 'stack alpha-registration-body', role: 'region',
           'aria-labelledby': triggerId, 'data-alpha-registration-panel': key, hidden: !expanded }, ...contents));
     }
+    if (pagePanel?.sourceControls) originalPanel.append(pagePanel.sourceControls);
     const basic = accordion('basic', '基本登録', metadata, originalPanel, pagePanel?.basicControls, criteria);
-    const questions = accordion('questions', '問題登録', registration, pagePanel?.questionControls, teacherPanel);
+    const questions = accordion('questions', '問題登録', pagePanel?.questionPageControl, registration, pagePanel?.questionControls, teacherPanel);
     const preview = pagePanel?.content ?? ctx.el('section', { class: 'panel' },
       ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。'));
     if (ctx.sidebar) {
-      ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation),
-        ...[pagePanel?.pageControls, basic, questions].filter(Boolean));
+      ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation), basic, questions);
       view.replaceChildren(title, preview);
     } else {
-      view.replaceChildren(title, navigation, ...[pagePanel?.pageControls, basic, questions].filter(Boolean), preview);
+      view.replaceChildren(title, navigation, basic, questions, preview);
     }
     for (const block of problemBlocks()) {
       block.scrollLeft = blockOffsets.get(block.getAttribute('data-alpha-redo-problem-id')) ?? 0;
@@ -1398,9 +1402,16 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
     for (const key of ['x', 'y', 'w', 'h']) delete targetRect[key];
     changes.repaint();
   });
-  const basicStatus = basicTarget && ctx.el('p', { role: 'status', 'data-alpha-basic-status': 'true' });
-  const basicGuide = basicTarget && ctx.el('div', { class: 'stack alpha-redo-registration-guide' }, basicStatus,
-    !basicRegion && ctx.el('div', { class: 'toolbar' }, action(ctx, '位置を入力して登録', addAtDefault)));
+  const basicStatus = section === 'basic' && (basicTarget || region)
+    && ctx.el('p', { role: 'status', 'data-alpha-basic-status': 'true' });
+  const basicGuide = basicStatus && ctx.el('div', { class: 'stack alpha-redo-registration-guide' }, basicStatus,
+    ctx.el('div', { class: 'toolbar' }, region ? ctx.el('button', {
+      type: 'button', class: 'danger', 'data-alpha-clear-placement': '', onclick: () => {
+        removeTemplateRegion(draft, region);
+        changes.repaint();
+        (ctx.sidebar ?? ctx.root).querySelector?.('.alpha-basic-target[aria-pressed="true"]')?.focus({ preventScroll: true });
+      },
+    }, '範囲の登録を解除') : action(ctx, '位置を入力して登録', addAtDefault)));
   const rotate = (degrees) => {
     rotateTemplatePage(draft, pageIndex, degrees);
     changes.repaint();
@@ -1416,7 +1427,8 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
   previous.disabled = pageIndex === 0;
   next.disabled = pageIndex === draft.pages.length - 1;
 
-  const pageSelect = select(ctx, '編集中のページ', draft.pages.map((_, index) => [index, `${index + 1} / ${draft.pages.length}`]),
+  const showPageSelect = draft.pages.length > 2 || (section === 'questions' && draft.pages.length > 1);
+  const pageSelect = showPageSelect && select(ctx, '編集中のページ', draft.pages.map((_, index) => [index, `${index + 1} / ${draft.pages.length}`]),
     pageIndex, (index) => changes.setPage(Number(index)));
   const pageAdjustments = ctx.el('div', { class: 'alpha-import-controls' },
       select(ctx, '用紙の向き', [['portrait', '縦'], ['landscape', '横']], orientation, (value) => {
@@ -1448,8 +1460,12 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
   const basicChoices = section === 'basic' ? ctx.el('div', { class: 'stack' }) : null;
   function refreshBasicTargets(active) {
     basicChoices?.replaceChildren(...basicPlacementControls(ctx, draft, visibleRegions, active, changes.setBasicTarget));
-    if (basicStatus && active) basicStatus.textContent = active.label + (basicRegion
-      ? 'を登録済みです。ドラッグして範囲を変更できます。' : 'をドラッグで指定してください。');
+    if (basicStatus && (active || region)) {
+      const label = active?.label ?? regionLabel(region);
+      basicStatus.textContent = region
+        ? label + 'を登録済みです。' + (active ? 'ドラッグして範囲を変更できます。' : '')
+        : label + 'をドラッグで指定してください。';
+    }
   }
   refreshBasicTargets(basicTarget);
   const placementPages = draft.pages.length === 2 && ctx.el('div', {
@@ -1468,10 +1484,11 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
     }, label);
   }));
   return {
-    pageControls: ctx.el('section', { class: 'panel alpha-template-page-actions' }, pageSelect,
+    sourceControls: section === 'basic' && ctx.el('div', { class: 'stack' }, pageSelect,
       ctx.el('details', { class: 'alpha-registration-page-adjustments', open: changes.pageAdjustmentsOpen,
         ontoggle: ({ target }) => { if (target.isConnected) changes.setPageAdjustmentsOpen(target.open); } },
       ctx.el('summary', {}, 'ページの調整'), pageAdjustments, paperSize)),
+    questionPageControl: section === 'questions' && pageSelect && ctx.el('section', { class: 'panel' }, pageSelect),
     basicControls: basicChoices && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
       ctx.el('div', { class: 'alpha-basic-position-heading' }, ctx.el('h2', {}, '読み取りと印字の位置'), placementPages),
       ctx.el('p', { class: 'muted' }, '記名欄は答案と名簿を照合するときに表示されます。'),

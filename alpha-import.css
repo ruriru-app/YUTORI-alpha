@@ -346,17 +346,6 @@ button.alpha-import-box {
   font-variant-numeric: tabular-nums;
 }
 
-.alpha-template-page-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: .6rem;
-}
-
-.alpha-registration-page-adjustments[open] {
-  grid-column: 1 / -1;
-}
-
 .alpha-basic-extra > summary,
 .alpha-registration-page-adjustments > summary,
 .alpha-criterion-settings > summary {

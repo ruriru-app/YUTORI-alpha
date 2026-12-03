@@ -241,7 +241,8 @@ test('switches the editing page from the placement heading and stores each score
   const pageButton = (index) => context.root.find((node) => node.attrs['data-alpha-placement-page'] === String(index));
   const scoreButton = () => context.root.find((node) => node.attrs['data-alpha-basic-criterion'] === criterion);
   const choose = (label) => context.root.find((node) =>
-    node.tag === 'label' && node.children[0]?.textContent === label).find((node) => node.tag === 'select');
+    node.tag === 'label' && node.children[0]?.textContent === label)?.find((node) => node.tag === 'select');
+  assert.equal(choose('編集中のページ'), undefined);
   assert.equal(pageButton(0)?.textContent, '1/2');
   assert.equal(pageButton(1).textContent, '2/2');
   assert.equal(pageButton(0).attrs['aria-pressed'], 'true');
@@ -249,7 +250,6 @@ test('switches the editing page from the placement heading and stores each score
 
   await pageButton(1).fire('click');
   assert.equal(pageButton(1).attrs['aria-pressed'], 'true');
-  assert.equal(choose('編集中のページ').value, '1');
   assert.ok(control(context, 'h2', '原本 2 / 2 ページ'));
   assert.equal(scoreButton().attrs['data-registered'], 'false');
 
@@ -260,15 +260,57 @@ test('switches the editing page from the placement heading and stores each score
   await scope.fire('change');
   assert.equal(scoreButton().attrs['data-registered'], 'true');
 
+  await openQuestionRegistration(context);
   const editingPage = choose('編集中のページ');
+  assert.equal(editingPage.value, '1');
   editingPage.value = '0';
   await editingPage.fire('change');
+  await control(context, 'button', '基本登録').fire('click');
   assert.equal(pageButton(0).attrs['aria-pressed'], 'true');
   assert.ok(control(context, 'h2', '原本 1 / 2 ページ'));
   await control(context, 'button', '原本を保存').fire('click');
   assert.deepEqual(context.state.templates[0].regions[0], front);
   const { page, scope: backScope, x, y, w, h } = context.state.templates[0].regions[1];
   assert.deepEqual({ page, backScope, x, y, w, h }, { page: 1, backScope: 1, x: .2, y: .25, w: .25, h: .25 });
+});
+
+test('clears only the selected basic placement and lets the same field be registered again', async () => {
+  const bounds = { x: .1, y: .2, w: .1, h: .1 };
+  const criterion = '観点１';
+  const front = { id: 'front-score', label: '表の得点', kind: 'score', page: 0, scope: 0, criterion, ...bounds };
+  const back = { ...front, id: 'rear-score', label: '裏の得点', page: 1, scope: 1 };
+  const identity = { id: 'identity', label: '記名欄', kind: 'identity', page: 0, ...bounds };
+  const template = { id: 'test', name: '両面テスト', subject: '', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }], regions: [front, back, identity] };
+  const context = viewContext({ templates: [template] });
+  const scoreButton = () => context.root.find((node) => node.attrs['data-alpha-basic-criterion'] === criterion);
+  const clearButton = () => context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-clear-placement'));
+  const save = () => control(context, 'button', '原本を保存').fire('click');
+  renderTemplate(context, 'test');
+
+  await scoreButton().fire('click');
+  assert.equal(clearButton()?.textContent, '範囲の登録を解除');
+  await clearButton().fire('click');
+  assert.equal(scoreButton().attrs['data-registered'], 'false');
+  assert.equal(clearButton(), null);
+  await save();
+  assert.deepEqual(context.state.templates[0].regions, [back, identity]);
+
+  renderTemplate(context, 'test');
+  await scoreButton().fire('click');
+  await drawOnOriginal(context);
+  assert.equal(scoreButton().attrs['data-registered'], 'true');
+  await save();
+  const saved = context.state.templates[0].regions;
+  assert.deepEqual(saved.slice(0, 2), [back, identity]);
+  assert.equal(saved[2].page, 0);
+  assert.equal(saved[2].criterion, criterion);
+
+  renderTemplate(context, 'test');
+  await control(context, 'button', '観点１の得点 · 得点欄').fire('click');
+  await clearButton().fire('click');
+  await save();
+  assert.deepEqual(context.state.templates[0].regions, [back, identity]);
 });
 
 test('registers an original PDF under the entered template name', async () => {
