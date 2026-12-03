@@ -257,6 +257,32 @@ function linkedRedoAnswers(template, problem) {
   return template.regions.filter(({ kind, redoProblemId }) => kind === 'answer' && redoProblemId === problem.id);
 }
 
+const redoAnswerLabel = (problem, subquestionLabel) => redoDisplayLabel(problem) + ' ' + subquestionLabel;
+
+function removeRedoSubquestion(template, problem, position) {
+  const [removed] = problem.subquestions.splice(position, 1);
+  const answers = linkedRedoAnswers(template, problem);
+  const deletedAnswers = new Set(answers.filter((answer) => answer.redoSubquestionId === removed.id));
+  template.regions = template.regions.filter((region) => !deletedAnswers.has(region));
+
+  const renumbered = new Map();
+  problem.subquestions.slice(position).forEach((slot, offset) => {
+    renumbered.set(slot.id, { previous: slot.label, slot });
+    slot.label = '小問' + (position + offset + 1);
+  });
+  for (const answer of answers) {
+    const renamed = renumbered.get(answer.redoSubquestionId);
+    if (!renamed) continue;
+    const { previous, slot } = renamed;
+    const legacyNumber = /^小問(\d+)$/.exec(previous)?.[1];
+    if (answer.label === redoAnswerLabel(problem, previous) ||
+      (legacyNumber && answer.label === problem.label + '（解答' + legacyNumber + '）')) {
+      answer.label = redoAnswerLabel(problem, slot.label);
+    }
+  }
+  return deletedAnswers;
+}
+
 function redoAnswerFor(template, problem, subquestion) {
   return linkedRedoAnswers(template, problem).find(({ redoSubquestionId }) => redoSubquestionId === subquestion.id);
 }
@@ -837,7 +863,7 @@ function redoTargetPlaced(template, target, rect = redoTargetRect(template, targ
   return validPageRect(template.pages, { ...rect, page: rect?.page ?? target.problem.page });
 }
 
-function redoRegistrationGrid(ctx, draft, active, selectTarget, refreshCriteria) {
+function redoRegistrationGrid(ctx, draft, active, { selectTarget, refreshCriteria, deleteSubquestion }) {
   function cell(target) {
     const { kind, problem, subquestion } = target;
     const selected = active?.kind === kind && active.problem.id === problem.id && active.subquestion?.id === subquestion?.id;
@@ -879,10 +905,14 @@ function redoRegistrationGrid(ctx, draft, active, selectTarget, refreshCriteria)
       refreshCriteria?.('points');
     }, { type: 'number', min: 0, step: 'any', 'aria-label': label + 'の配点',
       'data-alpha-redo-minor-points': subquestion.id, 'data-alpha-redo-rubric-problem': problem.id });
+    const remove = action(ctx, '×', () => deleteSubquestion(problem, subquestion), 'danger alpha-redo-subquestion-delete');
+    remove.setAttribute('aria-label', label + 'を削除');
+    remove.setAttribute('title', '小問を削除');
+    remove.setAttribute('data-alpha-redo-subquestion-delete', subquestion.id);
     return ctx.el('div', { class: 'alpha-redo-subquestion', 'data-alpha-redo-subquestion-number': String(position + 1) },
       ctx.el('span', { class: 'alpha-redo-subquestion-label' }, subquestion.label),
       cell({ kind: 'subquestion', problem, subquestion }), cell({ kind: 'answer', problem, subquestion }),
-      criterion, points);
+      criterion, points, remove);
   }
 
   const sides = draft.pages.flatMap((_, page) => {
@@ -902,7 +932,7 @@ function redoRegistrationGrid(ctx, draft, active, selectTarget, refreshCriteria)
           ctx.el('h3', {}, '大問' + number), cell({ kind: 'problem', problem }), majorCriterion(problem)),
         children.length > 0 && ctx.el('div', { class: 'alpha-redo-subquestions' },
           ctx.el('div', { class: 'alpha-redo-subquestion-head', 'aria-hidden': 'true' },
-            ...['小問', '問題', '解答欄', '観点', '配点'].map((text) => ctx.el('span', {}, text))),
+            ...['小問', '問題', '解答欄', '観点', '配点', ''].map((text) => ctx.el('span', {}, text))),
           ...children.map((subquestion, position) => childRow(problem, subquestion, position))));
       }))];
   });
@@ -939,7 +969,7 @@ function redoRegistrationPanel(ctx, draft, active, pendingCounts, pendingSubcoun
   }
 
   if (problems.length && (!pendingSubcounts || problems.some((problem) => problem.subquestions))) {
-    panel.append(redoRegistrationGrid(ctx, draft, active, changes.selectTarget, changes.refreshCriteria));
+    panel.append(redoRegistrationGrid(ctx, draft, active, changes));
   }
   if (active) panel.append(action(ctx, '通常の範囲登録に戻る', () => changes.selectTarget(null)));
   return panel;
@@ -1056,6 +1086,26 @@ export function renderTemplate(ctx, id) {
     activeTarget = null;
     selectedId = '';
     paint();
+  }
+
+  function deleteSubquestion(problem, subquestion) {
+    const position = redoSubquestions(problem).indexOf(subquestion);
+    if (busy || position < 0) return;
+    const label = redoRegistrationLabel(draft, problem) + ' ' + subquestion.label;
+    if (!globalThis.confirm('「' + label + '」を削除しますか？\nこの小問の問題範囲・解答欄・配点などを削除します。原本を保存すると反映されます。')) return;
+    const deletedAnswers = removeRedoSubquestion(draft, problem, position);
+    if (activeTarget?.problem === problem && activeTarget.subquestion === subquestion) activeTarget = null;
+    if ([...deletedAnswers].some(({ id }) => id === selectedId)) selectedId = '';
+    if (pendingSubcounts) pendingSubcounts[redoProblems(draft).indexOf(problem)] = problem.subquestions.length;
+    paint();
+
+    const sibling = problem.subquestions[Math.min(position, problem.subquestions.length - 1)];
+    const nearby = Array.from((ctx.sidebar ?? view).querySelectorAll?.('.alpha-redo-target') ?? []).find((button) =>
+      button.getAttribute('data-alpha-redo-problem') === problem.id &&
+      (sibling ? button.getAttribute('data-alpha-redo-target') === 'subquestion' &&
+        button.getAttribute('data-alpha-redo-subquestion') === sibling.id
+        : button.getAttribute('data-alpha-redo-target') === 'problem'));
+    nearby?.focus({ preventScroll: true });
   }
 
   function refreshCriteria(mode) {
@@ -1250,6 +1300,7 @@ export function renderTemplate(ctx, id) {
       cancelCounts() { pendingCounts = null; pendingSubcounts = null; paint(); },
       applyCounts: applyRedoCounts,
       applySubcounts: applyRedoSubcounts,
+      deleteSubquestion,
       selectTarget(target) {
         activeTarget = target;
         basicTarget = null;
@@ -1383,7 +1434,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
       answer: '', points: 1, criterion: '', scope: '', practice: true,
     };
     if (target) {
-      entry.label = redoDisplayLabel(target.problem) + ' ' + target.subquestion.label;
+      entry.label = redoAnswerLabel(target.problem, target.subquestion.label);
       entry.redoProblemId = target.problem.id;
       entry.redoSubquestionId = target.subquestion.id;
       entry.points = redoPoints(target.subquestion);

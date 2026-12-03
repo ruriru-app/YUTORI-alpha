@@ -479,7 +479,8 @@ button.alpha-import-box {
   container-type: inline-size;
   --redo-major-width: 5.4rem;
   --redo-column-gap: .4rem;
-  --redo-rubric-columns: 3.12rem 3.45rem 3.45rem minmax(6.4rem, 1fr) 3.2rem;
+  --redo-delete-size: 2rem;
+  --redo-rubric-columns: 3.12rem 3.45rem 3.45rem minmax(6.4rem, 1fr) 3.2rem var(--redo-delete-size);
 }
 
 .alpha-redo-grid,
@@ -525,7 +526,7 @@ button.alpha-import-box {
 
 .alpha-redo-subquestions {
   display: grid;
-  flex: 1 0 20.8rem;
+  flex: 1 0 calc(21.1rem + var(--redo-delete-size));
   align-content: start;
   gap: .25rem;
 }
@@ -568,6 +569,31 @@ button.alpha-import-box {
   width: 100%;
   padding-inline: .35rem;
   font-size: .82rem;
+}
+
+button.alpha-redo-subquestion-delete {
+  display: grid;
+  place-items: center;
+  width: var(--redo-delete-size);
+  min-height: var(--redo-delete-size);
+  padding: 0;
+  border-color: #ecd1cf;
+  border-radius: 6px;
+  background: #fff7f6;
+  color: var(--red);
+  font-size: 1.16rem;
+  line-height: 1;
+  scroll-margin-inline: .3rem;
+}
+
+button.alpha-redo-subquestion-delete:hover:not(:disabled) {
+  border-color: #dfaca7;
+  background: #fce9e7;
+}
+
+button.alpha-redo-subquestion-delete:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
 }
 
 .alpha-redo-problem-header h3,
@@ -639,6 +665,10 @@ button.alpha-redo-grid-cell[aria-pressed="true"] {
 }
 
 @media (max-width: 825px), (pointer: coarse) {
+  .alpha-redo-grid {
+    --redo-delete-size: 2.75rem;
+  }
+
   .alpha-redo-grid-cell {
     min-height: 2.75rem;
   }

@@ -956,3 +956,93 @@ test('swaps complete answer sets with marks and notes directly from the roster',
   assert.equal(byAttr('data-alpha-assignment-swap-to'), null);
   assert.equal(saves, 1);
 });
+
+test('deleting a middle small question preserves the common crop and renumbers linked defaults', async (t) => {
+  const originalConfirm = globalThis.confirm;
+  t.after(() => {
+    if (originalConfirm === undefined) delete globalThis.confirm;
+    else globalThis.confirm = originalConfirm;
+  });
+  const bounds = { x: .125, y: .25, w: .25, h: .125 };
+  const small = ['first', 'middle', 'third'].map((id, index) => ({
+    id, label: '小問' + (index + 1), points: index + 2, ...bounds, x: .1 + index * .2,
+  }));
+  const test = { id: 'sample', name: '架空テスト', subject: '', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'other' }],
+    redoProblems: [
+      { id: 'other-major', page: 0, label: '表の大問1', ...bounds, subquestions: [{ id: 'other-child', label: '小問1' }] },
+      { id: 'target-major', page: 1, label: '裏の大問1', ...bounds, subquestions: small },
+    ],
+    regions: [
+      ...small.map(({ id, label, points }, index) => ({
+        id: 'answer-' + id, kind: 'answer', label: index === 0 ? '手入力の表示名' : '裏の大問1 ' + label,
+        redoProblemId: 'target-major', redoSubquestionId: id, page: 1, points, ...bounds, y: .2 + index * .1,
+      })),
+      { id: 'other-answer', kind: 'answer', page: 0, label: '別の大問', points: 1,
+        redoProblemId: 'other-major', redoSubquestionId: 'other-child', ...bounds },
+    ] };
+  const context = viewContext({ templates: [test], sessions: [] });
+  renderTemplate(context, test.id);
+  await openQuestionRegistration(context);
+  const lookup = (name, value) => context.root.find((node) => node.attrs[name] === value);
+  await lookup('data-alpha-redo-target', 'problem').fire('click');
+  await control(context, 'button', '小問数を設定').fire('click');
+  const otherCount = fieldInput(context, '表の大問1の小問数');
+  otherCount.valueAsNumber = 2;
+  await otherCount.fire('input');
+
+  const removeMiddle = lookup('data-alpha-redo-subquestion-delete', 'middle');
+  assert.equal(removeMiddle.textContent, '×');
+  let prompt;
+  globalThis.confirm = (text) => { prompt = text; return false; };
+  await removeMiddle.fire('click');
+  assert.match(prompt, /裏の大問2 小問2/);
+  assert.match(prompt, /解答欄/);
+  assert.equal(lookup('data-alpha-redo-subquestion-delete', 'middle'), removeMiddle);
+
+  const thirdAnswer = context.root.find((node) => node.attrs['data-alpha-redo-target'] === 'answer' &&
+    node.attrs['data-alpha-redo-subquestion'] === 'third');
+  await thirdAnswer.fire('click');
+  globalThis.confirm = () => true;
+  await lookup('data-alpha-redo-subquestion-delete', 'middle').fire('click');
+  assert.equal(lookup('data-alpha-redo-subquestion-delete', 'middle'), null);
+  assert.equal(fieldInput(context, '表の大問1の小問数').value, 2);
+  assert.equal(fieldInput(context, '裏の大問2の小問数').value, 2);
+  const updatedThird = context.root.find((node) => node.attrs['data-alpha-redo-target'] === 'answer' &&
+    node.attrs['data-alpha-redo-subquestion'] === 'third');
+  assert.equal(updatedThird.attrs['aria-pressed'], 'true');
+  assert.match(updatedThird.attrs['aria-label'], /小問2/);
+
+  await control(context, 'button', '原本を保存').fire('click');
+  const [saved] = context.state.templates;
+  const { subquestions, ...common } = saved.redoProblems[1];
+  assert.deepEqual(common, { id: 'target-major', page: 1, label: '裏の大問1', ...bounds });
+  assert.deepEqual(subquestions, [small[0], { ...small[2], label: '小問2' }]);
+  assert.deepEqual(saved.redoProblems[0], test.redoProblems[0]);
+  assert.deepEqual(saved.regions, [test.regions[0], { ...test.regions[2], label: '裏の大問1 小問2' }, test.regions[3]]);
+});
+
+test('deleting the only small question preserves the major and saves a count of zero', async (t) => {
+  const originalConfirm = globalThis.confirm;
+  t.after(() => {
+    if (originalConfirm === undefined) delete globalThis.confirm;
+    else globalThis.confirm = originalConfirm;
+  });
+  globalThis.confirm = () => true;
+  const bounds = { x: .125, y: .25, w: .25, h: .125 };
+  const template = { id: 'sample', name: '架空テスト', subject: '', grade: '', criteria: [], pages: [originalPage],
+    redoProblems: [{ id: 'major', page: 0, label: '表の大問1', ...bounds, subquestions: [{ id: 'only', label: '小問1', ...bounds }] }],
+    regions: [{ id: 'answer', kind: 'answer', label: '表の大問1 小問1', page: 0, points: 3,
+      redoProblemId: 'major', redoSubquestionId: 'only', ...bounds }] };
+  const context = viewContext({ templates: [template], sessions: [] });
+  renderTemplate(context, 'sample');
+  await openQuestionRegistration(context);
+  await context.root.find((node) => node.attrs['data-alpha-redo-target'] === 'answer').fire('click');
+  await context.root.find((node) => node.attrs['data-alpha-redo-subquestion-delete'] === 'only').fire('click');
+  assert.equal(context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-redo-status')), null);
+  await control(context, 'button', '小問数を設定').fire('click');
+  assert.equal(fieldInput(context, '表の大問1の小問数').value, 0);
+  await control(context, 'button', '原本を保存').fire('click');
+  assert.deepEqual(context.state.templates[0].redoProblems, [{ id: 'major', page: 0, label: '表の大問1', ...bounds, subquestions: [] }]);
+  assert.deepEqual(context.state.templates[0].regions, []);
+});
