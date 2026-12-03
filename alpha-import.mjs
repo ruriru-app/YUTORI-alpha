@@ -557,14 +557,20 @@ function pointerPosition(event, stage) {
   return { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
 }
 
-function attachBoxDrawing(ctx, stage, layer, onDraw) {
+function attachBoxDrawing(ctx, stage, layer, onDraw, { preventTouchGestureDrawing = false, canDraw = () => true } = {}) {
   let pointer;
+  let pointerType;
   let first;
   let rubberBand;
   stage.addEventListener('pointerdown', (event) => {
-    if (pointer != null || event.button !== 0 || event.target.closest('button')) return;
+    if (preventTouchGestureDrawing && event.pointerType === 'touch' && event.isPrimary === false) {
+      if (pointerType === 'touch') finish({ pointerId: pointer }, true);
+      return;
+    }
+    if (!canDraw() || pointer != null || event.button !== 0 || event.target.closest('button')) return;
     event.preventDefault();
     pointer = event.pointerId;
+    pointerType = event.pointerType;
     first = pointerPosition(event, stage);
     rubberBand = ctx.el('span', { class: 'alpha-import-box is-drawing' });
     setBoxPosition(rubberBand, rectBetween(first, first));
@@ -578,12 +584,14 @@ function attachBoxDrawing(ctx, stage, layer, onDraw) {
     if (event.pointerId !== pointer) return;
     rubberBand.remove();
     pointer = null;
-    if (canceled) return;
+    pointerType = null;
+    if (canceled || !canDraw()) return;
     const rectangle = rectBetween(first, pointerPosition(event, stage));
     if (rectangle.w >= 0.004 && rectangle.h >= 0.004) onDraw(rectangle);
   }
   stage.addEventListener('pointerup', finish);
   stage.addEventListener('pointercancel', (event) => finish(event, true));
+  stage.addEventListener('lostpointercapture', (event) => finish(event, true));
 }
 
 function updatePaperSize(page, width, height) {
@@ -942,16 +950,27 @@ function redoRegistrationGrid(ctx, draft, active, { selectTarget, refreshCriteri
 function redoRegistrationPanel(ctx, draft, active, pendingCounts, pendingSubcounts, changes) {
   const panel = ctx.el('section', { class: 'panel stack alpha-redo-registration' },
     ctx.el('h2', {}, '大問・小問の登録'));
+  const problems = redoProblems(draft);
+  if (draft.regions.some(({ kind }) => kind === 'answer') || problems.some((problem) => redoSubquestions(problem).length)) {
+    const points = input(ctx, '一括配点', changes.bulkPoints, (control) => changes.setBulkPoints(control.value),
+      { type: 'number', min: 0, step: 'any', 'data-alpha-bulk-points': '', 'aria-describedby': 'alpha-bulk-points-scope' });
+    const apply = action(ctx, '配点を一括設定', () => changes.applyBulkPoints(points.lastElementChild.valueAsNumber));
+    apply.setAttribute('data-alpha-apply-bulk-points', '');
+    panel.append(ctx.el('div', { class: 'alpha-redo-bulk-points' }, points, apply,
+      ctx.el('p', { class: 'muted', id: 'alpha-bulk-points-scope' }, 'この原本の全ページの小問と解答欄に適用します。')));
+  }
   if (draft.pages.length > 2) {
     panel.append(ctx.el('p', { class: 'muted' }, '大問・小問を指定できる原本は表面のみ、または表裏2ページです。'));
     return panel;
   }
 
-  const problems = redoProblems(draft);
   const limits = { type: 'number', min: 0, max: redoCountLimit, step: 1 };
-  function countFields(labels, counts, submitLabel, submit) {
-    const fields = labels.map((label, index) => input(ctx, label, counts[index],
-      (control) => { counts[index] = control.valueAsNumber; }, limits));
+  function countFields(labels, counts, submitLabel, submit, pages = []) {
+    const fields = labels.map((label, index) => {
+      const field = input(ctx, label, counts[index], (control) => { counts[index] = control.valueAsNumber; }, limits);
+      if (pages[index] !== undefined) field.lastElementChild.addEventListener('focus', () => changes.focusQuestionPage(pages[index]));
+      return field;
+    });
     return [ctx.el('div', { class: 'alpha-import-controls' }, ...fields),
       ctx.el('div', { class: 'toolbar' }, action(ctx, submitLabel, submit, 'primary'),
         action(ctx, '取り消し', changes.cancelCounts))];
@@ -962,13 +981,14 @@ function redoRegistrationPanel(ctx, draft, active, pendingCounts, pendingSubcoun
       pendingCounts, '大問数を反映', changes.applyCounts));
   } else if (pendingSubcounts) {
     panel.append(...countFields(problems.map((problem) => redoRegistrationLabel(draft, problem) + 'の小問数'),
-      pendingSubcounts, '小問数を反映', changes.applySubcounts));
+      pendingSubcounts, '小問数を反映', changes.applySubcounts, problems.map(({ page }) => page)));
   } else {
     panel.append(ctx.el('div', { class: 'toolbar' }, action(ctx, '大問数を設定', changes.editCounts),
       problems.length > 0 && action(ctx, '小問数を設定', changes.editSubcounts)));
   }
 
   if (problems.length && (!pendingSubcounts || problems.some((problem) => problem.subquestions))) {
+
     panel.append(redoRegistrationGrid(ctx, draft, active, changes));
   }
   if (active) panel.append(action(ctx, '通常の範囲登録に戻る', () => changes.selectTarget(null)));
@@ -1051,6 +1071,12 @@ export function renderTemplate(ctx, id) {
   let activeTarget = null;
   let pendingCounts = null;
   let pendingSubcounts = null;
+  let bulkPoints = 1;
+  let previewZoom = 100;
+  let previewPanning = false;
+  let previewViewport = null;
+  let previewPage;
+  const previewOffsets = new Map();
   let busy = false;
   let refreshBasicChoices;
   const blockOffsets = new Map();
@@ -1151,7 +1177,41 @@ export function renderTemplate(ctx, id) {
     }
   }
 
+  function applyBulkPoints(points) {
+    if (busy) return;
+    if (!Number.isFinite(points) || points < 0) {
+      ctx.message('一括配点は0以上の数値を入力してください。', true);
+      return;
+    }
+    const slots = redoProblems(draft).flatMap(redoSubquestions);
+    const slotIds = new Set(slots.map(({ id }) => id));
+    let count = slots.length;
+    for (const slot of slots) slot.points = points;
+    for (const answer of draft.regions.filter(({ kind }) => kind === 'answer')) {
+      answer.points = points;
+      if (!slotIds.has(answer.redoSubquestionId)) count += 1;
+    }
+    bulkPoints = points;
+    refreshCriteria('points');
+    ctx.message(count + '件に' + points + '点を設定しました。');
+  }
+
+  function keepPreviewOffset() {
+    if (previewViewport) previewOffsets.set(previewPage, { left: previewViewport.scrollLeft, top: previewViewport.scrollTop });
+  }
+
+  function restorePreviewOffset(panel) {
+    previewViewport = panel?.zoomViewport ?? null;
+    previewPage = draft.pages[pageIndex];
+    const offset = previewOffsets.get(previewPage);
+    if (previewViewport && offset) {
+      previewViewport.scrollLeft = offset.left;
+      previewViewport.scrollTop = offset.top;
+    }
+  }
+
   function paint() {
+    keepPreviewOffset();
     const registrationHost = ctx.sidebar ?? view;
     const problemBlocks = () => registrationHost.querySelectorAll?.('.alpha-redo-problem-grid') ?? [];
     for (const block of problemBlocks()) {
@@ -1292,6 +1352,10 @@ export function renderTemplate(ctx, id) {
     const navigation = ctx.el('div', { class: 'toolbar' }, action(ctx, '原本一覧に戻る', () => ctx.go('templates')), save);
     const registration = draft.pages.length ? redoRegistrationPanel(ctx, draft, activeTarget, pendingCounts, pendingSubcounts, {
       refreshCriteria,
+      bulkPoints,
+      setBulkPoints(value) { bulkPoints = value; },
+      applyBulkPoints,
+      focusQuestionPage,
       editCounts() {
         pendingCounts = draft.pages.map((_, page) => redoProblems(draft).filter((problem) => problem.page === page).length);
         paint();
@@ -1310,9 +1374,13 @@ export function renderTemplate(ctx, id) {
         if (target) (ctx.sidebar ?? view).querySelector?.('.alpha-redo-target[aria-pressed="true"]')?.focus({ preventScroll: true });
       },
     }) : null;
-    const pagePanel = draft.pages.length ? templatePagePanel(ctx, draft, pageIndex, selectedId, registrationSection, basicTarget, activeTarget, {
+    const makePagePanel = () => templatePagePanel(ctx, draft, pageIndex, selectedId, registrationSection, basicTarget, activeTarget, {
       repaint: paint,
       refreshCriteria,
+      previewZoom,
+      setPreviewZoom(zoom) { previewZoom = zoom; },
+      previewPanning,
+      setPreviewPanning(enabled) { previewPanning = enabled; },
       pageAdjustmentsOpen,
       setPageAdjustmentsOpen(open) { pageAdjustmentsOpen = open; },
       setPage(index, changedStructure = false) {
@@ -1334,7 +1402,8 @@ export function renderTemplate(ctx, id) {
         registrationHost.querySelector?.('.alpha-basic-target[aria-pressed="true"]')?.focus({ preventScroll: true });
       },
       setRegion(regionId) { activeTarget = null; basicTarget = null; selectedId = regionId; paint(); },
-    }) : null;
+    });
+    const pagePanel = draft.pages.length ? makePagePanel() : null;
     refreshBasicChoices = () => pagePanel?.refreshBasicTargets(basicTarget);
 
     function accordion(key, label, ...contents) {
@@ -1359,15 +1428,33 @@ export function renderTemplate(ctx, id) {
     }
     if (pagePanel?.sourceControls) originalPanel.append(pagePanel.sourceControls);
     const basic = accordion('basic', '基本登録', metadata, originalPanel, pagePanel?.basicControls, criteria);
-    const questions = accordion('questions', '問題登録', pagePanel?.questionPageControl, registration, pagePanel?.questionControls, teacherPanel);
-    const preview = pagePanel?.content ?? ctx.el('section', { class: 'panel' },
-      ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。'));
+    const pageChoice = ctx.el('div', {}, pagePanel?.questionPageControl);
+    const pageFields = ctx.el('div', {}, pagePanel?.questionControls);
+    const questions = accordion('questions', '問題登録', pagePanel?.questionPageControl && pageChoice, registration,
+      pagePanel?.questionControls && pageFields, teacherPanel);
+    const preview = ctx.el('div', { class: 'alpha-import-preview-host' }, pagePanel?.content ?? ctx.el('section', { class: 'panel' },
+      ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。')));
+
+    function focusQuestionPage(nextPage) {
+      if (registrationSection !== 'questions' || nextPage === pageIndex || !draft.pages[nextPage]) return;
+      keepPreviewOffset();
+      pageIndex = nextPage;
+      activeTarget = null;
+      selectedId = '';
+      registrationHost.querySelector?.('.alpha-redo-target[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+      const next = makePagePanel();
+      pageChoice.replaceChildren(next.questionPageControl);
+      pageFields.replaceChildren(next.questionControls);
+      preview.replaceChildren(next.content);
+      restorePreviewOffset(next);
+    }
     if (ctx.sidebar) {
       ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation), basic, questions);
       view.replaceChildren(title, preview);
     } else {
       view.replaceChildren(title, navigation, basic, questions, preview);
     }
+    restorePreviewOffset(pagePanel);
     for (const block of problemBlocks()) {
       block.scrollLeft = blockOffsets.get(block.getAttribute('data-alpha-redo-problem-id')) ?? 0;
     }
@@ -1376,9 +1463,39 @@ export function renderTemplate(ctx, id) {
   paint();
 }
 
+function zoomOriginalPreview(ctx, stage, { previewZoom, setPreviewZoom, previewPanning }, onPanning) {
+  const id = 'alpha-original-preview-zoom';
+  const level = ctx.el('output', { for: id, 'data-alpha-preview-zoom-value': '' }, previewZoom + '%');
+  const sheet = ctx.el('div', { class: 'alpha-import-zoom-sheet' }, stage);
+  sheet.style.width = previewZoom + '%';
+  const control = input(ctx, '表示倍率', previewZoom, (slider) => {
+    const zoom = Number(slider.value);
+    const text = zoom + '%';
+    level.textContent = text;
+    sheet.style.width = text;
+    slider.setAttribute('aria-valuetext', text);
+    setPreviewZoom(zoom);
+  }, { id, type: 'range', min: 75, max: 200, step: 5, 'aria-valuetext': previewZoom + '%', 'data-alpha-preview-zoom': '' });
+  let panning = previewPanning;
+  const viewport = ctx.el('div', { tabindex: 0, role: 'region', 'aria-label': '原本プレビュー' }, sheet);
+  const pan = action(ctx, '表示位置を移動', () => {
+    panning = !panning;
+    updatePan();
+    onPanning(panning);
+  }, 'alpha-import-preview-pan');
+  pan.setAttribute('data-alpha-preview-pan', '');
+  function updatePan() {
+    viewport.setAttribute('class', 'alpha-import-zoom-viewport' + (panning ? ' is-panning' : ''));
+    pan.setAttribute('aria-pressed', String(panning));
+  }
+  updatePan();
+  return { controls: ctx.el('div', { class: 'alpha-import-zoom-controls' }, control, level, pan), viewport };
+}
+
 function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarget, target, changes) {
   const page = draft.pages[pageIndex];
   const editable = section === 'questions' || Boolean(basicTarget);
+  let panning = section === 'questions' && changes.previewPanning;
   const { stage, layer } = pagePreview(ctx, page, `原本 ${pageIndex + 1}ページ目`,
     'alpha-import-original-preview' + (editable ? ' is-editable' : ''), undefined, 1800);
   const regions = draft.regions.filter((region) => region.page === pageIndex);
@@ -1406,7 +1523,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
         if (target.kind === 'subquestion') selected = id;
       }
     }
-    drawEmphasis(ctx, layer, highlights, selected, target || basicTarget ? undefined : selectRegion);
+    drawEmphasis(ctx, layer, highlights, selected, target || basicTarget || panning ? undefined : selectRegion);
     model?.refresh();
   };
   refreshBox();
@@ -1416,7 +1533,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
       if (basicRegion) Object.assign(basicRegion, rectangle);
       else draft.regions.push({
         id: ctx.uid(), page: pageIndex, kind: basicTarget.kind, label: basicTarget.label, ...rectangle,
-        criterion: basicTarget.criterion ?? '', scope: '',
+        criterion: basicTarget.criterion ?? '', scope: basicTarget.id === 'criterion' ? pageIndex : '',
       });
       changes.repaint();
       return;
@@ -1446,7 +1563,14 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
       changes.setRegion(id);
     }
   };
-  if (editable) attachBoxDrawing(ctx, stage, layer, addRegion);
+  if (editable) attachBoxDrawing(ctx, stage, layer, addRegion, {
+    preventTouchGestureDrawing: section === 'questions', canDraw: () => !panning,
+  });
+  const zoom = section === 'questions' ? zoomOriginalPreview(ctx, stage, changes, (enabled) => {
+    panning = enabled;
+    changes.setPreviewPanning(enabled);
+    refreshBox();
+  }) : null;
   const addAtDefault = () => addRegion({ x: .1, y: .1, w: .25, h: .08 });
   const placed = target && redoTargetPlaced(draft, target, targetRect);
   const guide = guideRedoRegistration(ctx, draft, target, placed, addAtDefault, () => {
@@ -1547,7 +1671,8 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
     questionControls: section === 'questions' && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
       regionList, cropFields, targetEditor),
     content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, `原本 ${pageIndex + 1} / ${draft.pages.length} ページ`),
-      guide, basicGuide, model?.panel, instructions, stage),
+      guide, basicGuide, model?.panel, instructions, zoom?.controls, zoom?.viewport ?? stage),
+    zoomViewport: zoom?.viewport,
     refreshBasicTargets,
   };
 }

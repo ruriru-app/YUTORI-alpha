@@ -231,7 +231,7 @@ const originalPage = { id: 'page', width: 840, height: 1188, mmWidth: 210, mmHei
 
 test('switches the editing page from the placement heading and stores each score area on that page', async () => {
   const criterion = '観点１';
-  const front = { id: 'front-score', kind: 'score', label: '表の得点', page: 0, scope: 0, criterion,
+  const front = { id: 'front-score', kind: 'score', label: '表の得点', page: 0, scope: '', criterion,
     x: .1, y: .2, w: .1, h: .1 };
   const template = { id: 'test', name: '両面テスト', subject: '', grade: '', criteria: [],
     pages: [originalPage, { ...originalPage, id: 'back' }], regions: [front] };
@@ -256,8 +256,7 @@ test('switches the editing page from the placement heading and stores each score
   await scoreButton().fire('click');
   await drawOnOriginal(context);
   const scope = choose('集計するページ');
-  scope.value = '1';
-  await scope.fire('change');
+  assert.equal(scope.value, '1');
   assert.equal(scoreButton().attrs['data-registered'], 'true');
 
   await openQuestionRegistration(context);
@@ -272,6 +271,118 @@ test('switches the editing page from the placement heading and stores each score
   assert.deepEqual(context.state.templates[0].regions[0], front);
   const { page, scope: backScope, x, y, w, h } = context.state.templates[0].regions[1];
   assert.deepEqual({ page, backScope, x, y, w, h }, { page: 1, backScope: 1, x: .2, y: .25, w: .25, h: .25 });
+});
+
+test('bulk points reach both sides and ordinary answer regions and allow a later override', async () => {
+  const bounds = { x: .1, y: .2, w: .1, h: .1 };
+  const slot = { id: 'small-front', label: '小問1', points: 2 };
+  const backSlot = { id: 'small-back', label: '小問1', points: 4, criterion: '観点２' };
+  const frontAnswer = { id: 'answer-front', ...bounds, kind: 'answer', page: 0, points: 2, criterion: '観点１',
+    redoProblemId: 'front', redoSubquestionId: slot.id };
+  const standalone = { id: 'standalone', ...bounds, kind: 'answer', page: 0, points: 9, criterion: '観点１' };
+  const template = { id: 'test', name: '架空テスト', subject: '', grade: '', criteria: ['観点１', '観点２'],
+    pages: [originalPage, { ...originalPage, id: 'back' }], regions: [frontAnswer, standalone],
+    redoProblems: [
+      { id: 'front', label: '表の問1', page: 0, subquestions: [slot] },
+      { id: 'back', label: '裏の問1', page: 1, subquestions: [backSlot] },
+    ] };
+  const context = viewContext({ templates: [template] });
+  renderTemplate(context, 'test');
+  await openQuestionRegistration(context);
+  const bulk = context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-bulk-points'));
+  const apply = context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-apply-bulk-points'));
+  bulk.valueAsNumber = -1;
+  await apply.fire('click');
+  await control(context, 'button', '原本を保存').fire('click');
+  assert.equal(context.state.templates[0].regions[0].points, 2);
+  bulk.valueAsNumber = 6.5;
+  await apply.fire('click');
+  const backTarget = context.root.find((node) =>
+    node.attrs['data-alpha-redo-subquestion'] === backSlot.id && node.attrs['data-alpha-redo-target'] === 'answer');
+  await backTarget.fire('click');
+  await drawOnOriginal(context);
+  await control(context, 'button', '原本を保存').fire('click');
+  const saved = context.state.templates[0];
+  assert.equal(saved.redoProblems[0].subquestions[0].points, 6.5);
+  assert.equal(saved.redoProblems[1].subquestions[0].points, 6.5);
+  assert.equal(saved.regions.find(({ id }) => id === frontAnswer.id).points, 6.5);
+  assert.equal(saved.regions.find(({ redoSubquestionId }) => redoSubquestionId === backSlot.id).points, 6.5);
+  assert.deepEqual(saved.regions.find(({ id }) => id === standalone.id), { ...standalone, points: 6.5 });
+
+  const override = context.root.find((node) => node.attrs['data-alpha-redo-minor-points'] === backSlot.id);
+  override.valueAsNumber = 3.25;
+  await override.fire('input');
+  await control(context, 'button', '原本を保存').fire('click');
+  const graded = context.state.templates[0].regions.filter(({ redoSubquestionId }) => redoSubquestionId);
+  assert.deepEqual(graded.map(({ points, criterion }) => [points, criterion]), [[6.5, '観点１'], [3.25, '観点２']]);
+});
+
+test('focusing a front or back count preserves the fields and zoom and draws relative to the preview sheet', async () => {
+  const template = { id: 'test', name: '架空テスト', subject: '', grade: '', criteria: [], regions: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }],
+    redoProblems: [{ id: 'front', label: '表の問1', page: 0 }, { id: 'back-problem', label: '裏の問1', page: 1 }] };
+  const context = viewContext({ templates: [template] });
+  const find = (attribute) => context.root.find((node) => Object.hasOwn(node.attrs, attribute));
+  renderTemplate(context, 'test');
+  await openQuestionRegistration(context);
+  await control(context, 'button', '小問数を設定').fire('click');
+  const zoom = find('data-alpha-preview-zoom');
+  zoom.value = '175';
+  await zoom.fire('input');
+  assert.equal(find('data-alpha-preview-zoom-value').textContent, '175%');
+  const zoomViewport = () => context.root.find((node) => node.attrs.class === 'alpha-import-zoom-viewport');
+  zoomViewport().scrollLeft = 32;
+  zoomViewport().scrollTop = 76;
+  const front = fieldInput(context, '表の大問1の小問数');
+  const back = fieldInput(context, '裏の大問2の小問数');
+  front.valueAsNumber = 2;
+  await front.fire('input');
+  await back.fire('focus');
+  assert.ok(control(context, 'h2', '原本 2 / 2 ページ'));
+  assert.equal(fieldInput(context, '裏の大問2の小問数'), back);
+  assert.equal(find('data-alpha-preview-zoom').value, 175);
+  await front.fire('focus');
+  assert.ok(control(context, 'h2', '原本 1 / 2 ページ'));
+  assert.equal(fieldInput(context, '表の大問1の小問数'), front);
+  assert.equal(front.valueAsNumber, 2);
+  assert.equal(zoomViewport().scrollLeft, 32);
+  assert.equal(zoomViewport().scrollTop, 76);
+  await control(context, 'button', '小問数を反映').fire('click');
+
+  const backTarget = context.root.find((node) =>
+    node.attrs['data-alpha-redo-problem'] === 'back-problem' && node.attrs['data-alpha-redo-target'] === 'answer');
+  await backTarget.fire('click');
+  assert.equal(find('data-alpha-preview-zoom').value, 175);
+  const stage = context.root.find((node) => node.attrs.class?.includes('alpha-import-original-preview'));
+  stage.getBoundingClientRect = () => ({ left: -100, top: 40, width: 200, height: 300 });
+  stage.setPointerCapture = () => {};
+  const first = { pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, target: { closest: () => null } };
+  const second = { ...first, pointerId: 2, isPrimary: false };
+  await stage.fire('pointerdown', { ...first, clientX: 0, clientY: 100 });
+  await stage.fire('pointerdown', { ...second, clientX: 5, clientY: 103 });
+  await stage.fire('pointerup', { ...first, clientX: 50, clientY: 190 });
+  await stage.fire('pointerup', { ...second, clientX: 55, clientY: 196 });
+  assert.equal(backTarget.attrs['data-registered'], 'false');
+
+  const pan = find('data-alpha-preview-pan');
+  await pan.fire('click');
+  assert.equal(pan.attrs['aria-pressed'], 'true');
+  assert.ok(context.root.find((node) => node.attrs.class === 'alpha-import-zoom-viewport is-panning'));
+  await stage.fire('pointerdown', { ...first, clientX: 1, clientY: 106 });
+  await stage.fire('pointerup', { ...first, clientX: 40, clientY: 160 });
+  await pan.fire('click');
+  assert.equal(pan.attrs['aria-pressed'], 'false');
+  assert.ok(zoomViewport());
+
+  const mouse = { ...first, pointerType: 'mouse' };
+  await stage.fire('pointerdown', { ...mouse, clientX: 0, clientY: 100 });
+  await stage.fire('pointerup', { ...mouse, clientX: 50, clientY: 190 });
+  await control(context, 'button', '原本を保存').fire('click');
+  const saved = context.state.templates[0];
+  assert.equal(saved.redoProblems[0].subquestions.length, 2);
+  assert.equal(saved.regions.length, 1);
+  const { page, x, y, w, h } = saved.regions[0];
+  assert.deepEqual({ page, x, y, w, h }, { page: 1, x: .5, y: .2, w: .25, h: .3 });
 });
 
 test('clears only the selected basic placement and lets the same field be registered again', async () => {

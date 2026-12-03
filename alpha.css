@@ -94,6 +94,19 @@ img,canvas {max-width:100%}
 .field {display:grid;align-content:start;gap:.34rem;min-width:0}
 .field > span:first-child {font-size:.88rem;font-weight:650}
 .field:has(input:is([type=checkbox],[type=radio])) {display:flex;align-items:center;gap:.45rem}
+.roster-identity-fields {
+  display:grid;grid-template-columns:minmax(0,1.65fr) minmax(6rem,.58fr) minmax(0,1fr);
+  align-items:center;gap:.6rem 1rem;
+}
+.roster-identity-field {display:flex;min-width:0;align-items:center;gap:.45rem}
+.roster-identity-field > span {flex:none;font-size:.88rem;font-weight:650;white-space:nowrap}
+.roster-identity-field > input {flex:1;min-width:0;width:100%}
+.roster-identity-field > .roster-grade-suffix {font-weight:400}
+@media (max-width:480px) {
+  .roster-identity-fields {grid-template-columns:minmax(0,1fr) minmax(6.25rem,.6fr);column-gap:.65rem}
+  .roster-identity-grade > input {padding-inline:.38rem}
+  .roster-identity-field:last-child {grid-column:1 / -1}
+}
 .badge {display:inline-flex;align-items:center;padding:.18rem .52rem;border-radius:999px;background:var(--green-light);color:#235e49;font-size:.8rem;font-weight:650}
 .muted {color:var(--muted);font-size:.9rem}
 .notice {padding:.7rem .86rem;border:1px solid #ecd6b8;border-radius:9px;background:#fff4e4;line-height:1.58}

@@ -100,7 +100,8 @@ async function classroomFixture() {
   const session={id:'session',name:template.name,template,year:'2026',term:'term2',grade:'6',subject:template.subject,cohorts:[cohort],createdAt:Date.now(),finished:true};
   const first=await openStore();
   const stale=await openStore();
-  await first.save({templates:[template,{...template,id:'other-template',name:'計算テスト',grade:'4',subject:'算数'}],classes:[],sessions:[session]});
+  const roster={id:'retained-class',name:'架空の1組',school:'サンプル小学校',grade:'6',students:[{id:'s1',no:'1',name:'青木 海'}]};
+  await first.save({templates:[template,{...template,id:'other-template',name:'計算テスト',grade:'4',subject:'算数'}],classes:[roster],sessions:[session]});
   try { await stale.save({templates:[],classes:[],sessions:[]}); }
   catch (error) { return error.message; }
   return '';
@@ -171,6 +172,12 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await waitText('クラス名簿を登録');
     await waitText('バックアップから復元');
     assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('バックアップから復元') && document.querySelector('.workspace-main form') !== null"),true);
+    const rosterChoices=await evaluate(`Object.fromEntries(['school','grade','class'].map(key=>{
+      const input=document.getElementById('alpha-roster-'+key);
+      return [key,Array.from(input?.list?.options || [],option=>option.value)];
+    }))`);
+    assert.deepEqual(rosterChoices,{school:['サンプル小学校'],grade:['6'],class:['架空の1組']});
+    assert.equal(await evaluate("document.querySelector('#alpha-roster-grade + .roster-grade-suffix')?.textContent"),'年');
     await clickIcon('ホーム');
     await waitText('漢字まとめ');
     assert.equal(await evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"),'#8bb7e8');
@@ -215,7 +222,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.match(practicePdf,/^%PDF/);
     assert.match(practicePdf,/\/Count 4\b/);
     assert.equal(await evaluate("(async()=>{ const pdf=capture.filter(blob=>blob.type==='application/pdf')[1]; const file=new File([pdf],'retained.pdf',{type:'application/pdf'}); const media=await import('/alpha-media.mjs'); const pages=await media.readPdf(file); return pages.length===4 && pages.every(page=>page.sourcePdf===pages[0].sourcePdf) && pages[0].sourcePdf.name==='retained.pdf' && pages[0].sourcePdf.dataUrl.startsWith('data:application/pdf;base64,'); })()"), true);
-    await evaluate("(async()=>{ const {openStore}=await import('/alpha-store.mjs'); const fixture=await openStore(); const state=fixture.state; const original=state.sessions[0]; original.createdAt='2026-12-02T02:00:00.000Z'; const duplicate=structuredClone(original); duplicate.id='duplicate-session'; duplicate.createdAt='2026-12-02T03:00:00.000Z'; state.sessions.push(duplicate); state.classes.push({id:'retained-class',name:'架空の1組',school:'サンプル小学校',grade:'6',students:[{id:'s1',no:'1',name:'青木 海'}]}); await fixture.save(state); })()");
+    await evaluate("(async()=>{ const {openStore}=await import('/alpha-store.mjs'); const fixture=await openStore(); const state=fixture.state; const original=state.sessions[0]; original.createdAt='2026-12-02T02:00:00.000Z'; const duplicate=structuredClone(original); duplicate.id='duplicate-session'; duplicate.createdAt='2026-12-02T03:00:00.000Z'; state.sessions.push(duplicate); await fixture.save(state); })()");
     await cdp.call('Page.reload');
     await waitText('漢字まとめ');
     await click('採点');

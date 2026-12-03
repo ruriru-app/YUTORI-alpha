@@ -226,6 +226,7 @@ function saveBackup() {
 function renderClasses(ctx,editingId) {
   const {root,sidebar}=ctx;
   const selected=state.classes.find(group=>group.id===editingId);
+  const entryGrade=value=>String(value ?? '').trim().normalize('NFKC').replace(/年(?:生)?$/,'').trim();
   root.append(heading('設定','答案を出席番号順に割り当てるため、クラス名簿を登録します。'));
   const existing=el('section',{class:'panel stack'},el('h2',{},'登録したクラス'));
   if (!state.classes.length) existing.append(el('p',{class:'muted'},'登録したクラスがありません。'));
@@ -235,8 +236,22 @@ function renderClasses(ctx,editingId) {
   }
   if (selected) existing.append(button('＋ 新しいクラスを登録',()=>go('classes')));
   const school=fieldInput('例　ゆとり小学校',selected?.school);
-  const grade=fieldInput('例　6',selected?.grade);
+  const grade=fieldInput('例　6',entryGrade(selected?.grade));
   const name=fieldInput('例　1組',selected?.name);
+  function identityField(label,key,control,values,suffix) {
+    const id='alpha-roster-'+key;
+    const list=id+'-options';
+    control.id=id;
+    control.setAttribute('list',list);
+    const className=suffix?'roster-identity-field roster-identity-grade':'roster-identity-field';
+    return el('label',{class:className},el('span',{},label),control,
+      suffix?el('span',{class:'roster-grade-suffix','aria-hidden':'true'},suffix):null,
+      el('datalist',{id:list},valuesOf(values).map(value=>el('option',{value}))));
+  }
+  const identityFields=el('div',{class:'roster-identity-fields'},
+    identityField('学校','school',school,state.classes.map(group=>group.school)),
+    identityField('学年','grade',grade,state.classes.map(group=>entryGrade(group.grade)),'年'),
+    identityField('クラス名','class',name,state.classes.map(group=>group.name)));
   const pasted=el('textarea',{rows:9,placeholder:'1\t山田 花\n2\t佐藤 海',value:selected?.students.map(row=>row.no+'\t'+row.name).join('\n') || ''});
   const feedback=el('p',{class:'notice error',hidden:true,role:'alert'});
   feedback.hidden=true;
@@ -254,10 +269,10 @@ function renderClasses(ctx,editingId) {
     feedback.hidden=true;
     submit.disabled=true;
     try {
-      const info={name:name.value.trim(),school:school.value.trim(),grade:grade.value.trim().normalize('NFKC').replace(/年(?:生)?$/,'').trim()};
+      const info={name:name.value.trim(),school:school.value.trim(),grade:entryGrade(grade.value)};
       if (!info.name || !info.school || !info.grade) throw new Error('学校・学年・クラスを入力してください。');
       if (state.classes.some(group=>group.id!==selected?.id &&
-        group.name===info.name && group.school===info.school && group.grade===info.grade)) {
+        group.name===info.name && group.school===info.school && entryGrade(group.grade)===info.grade)) {
         throw new Error('この学校・学年・クラスの名簿はすでに登録されています。');
       }
       const roster=parseRoster(pasted.value);
@@ -275,7 +290,7 @@ function renderClasses(ctx,editingId) {
       feedback.textContent=error.message;
       feedback.hidden=false;
     } finally { submit.disabled=false; }
-  }},el('div',{class:'fields'},field('学校',school),field('学年',grade),field('クラス名',name)),
+  }},identityFields,
   field('名簿（出席番号、氏名）',pasted),el('p',{class:'muted'},'表計算ソフトの2列を貼り付けるか、名簿ファイルを選びます。'),rosterFile,feedback,
   el('div',{class:'toolbar'},submit));
   const backupFile=el('input',{type:'file',accept:'.yutori-alpha,application/json',hidden:true});

@@ -88,10 +88,88 @@
   width: 100%;
 }
 
+:root:has(.alpha-import-zoom-viewport) {
+  scrollbar-gutter: stable;
+}
+
+.alpha-import-zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: .45rem .65rem;
+  flex-wrap: wrap;
+}
+
+.alpha-import-zoom-controls label {
+  display: flex;
+  flex: 1 1 9.5rem;
+  align-items: center;
+  gap: .65rem;
+  min-width: 0;
+  color: var(--accent-dark);
+  font-size: .88rem;
+  font-weight: 650;
+}
+
+.alpha-import-zoom-controls input[type="range"] {
+  flex: 1;
+  min-width: 4rem;
+  min-height: 2.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-dark);
+}
+
+.alpha-import-zoom-controls output {
+  flex: 0 0 3rem;
+  text-align: end;
+  color: var(--accent-dark);
+  font-variant-numeric: tabular-nums;
+}
+
+button.alpha-import-preview-pan {
+  flex: none;
+  padding: .38rem .62rem;
+  font-size: .84rem;
+  white-space: nowrap;
+}
+
+button.alpha-import-preview-pan[aria-pressed="true"] {
+  border-color: var(--accent-dark);
+  background: var(--accent-light);
+  box-shadow: inset 0 0 0 1px var(--accent-dark);
+}
+
+.alpha-import-zoom-viewport {
+  max-block-size: max(16rem, calc(100dvh - 15rem));
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  touch-action: pan-x pan-y;
+  padding: .25rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--background);
+  scrollbar-gutter: stable;
+  scrollbar-color: #a8c7e8 transparent;
+}
+
+.alpha-import-zoom-sheet {
+  margin-inline: auto;
+}
+
 .alpha-import-page.is-editable {
   touch-action: none;
   cursor: crosshair;
   user-select: none;
+}
+
+.alpha-import-zoom-viewport.is-panning .alpha-import-page.is-editable {
+  touch-action: pan-x pan-y;
+  cursor: default;
+}
+
+.alpha-import-zoom-viewport.is-panning .alpha-import-overlay > * {
+  pointer-events: none;
 }
 
 .alpha-import-page-image,
@@ -479,7 +557,9 @@ button.alpha-import-box {
   container-type: inline-size;
   --redo-major-width: 5.4rem;
   --redo-column-gap: .4rem;
+  --redo-cell-gap: .3rem;
   --redo-delete-size: 2rem;
+  --redo-subquestions-min: calc(21.1rem + var(--redo-delete-size));
   --redo-rubric-columns: 3.12rem 3.45rem 3.45rem minmax(6.4rem, 1fr) 3.2rem var(--redo-delete-size);
 }
 
@@ -526,7 +606,7 @@ button.alpha-import-box {
 
 .alpha-redo-subquestions {
   display: grid;
-  flex: 1 0 calc(21.1rem + var(--redo-delete-size));
+  flex: 1 0 var(--redo-subquestions-min);
   align-content: start;
   gap: .25rem;
 }
@@ -543,7 +623,7 @@ button.alpha-import-box {
 .alpha-redo-subquestion {
   display: grid;
   grid-template-columns: var(--redo-rubric-columns);
-  gap: .3rem;
+  gap: var(--redo-cell-gap);
   min-width: 0;
   align-items: center;
 }
@@ -648,10 +728,54 @@ button.alpha-redo-grid-cell[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px var(--accent-dark);
 }
 
-@container (max-width: 22rem) {
+@media (900px < width <= 1320px) {
+  .workspace-layout:not(.is-sidebar-collapsed):has(> .workspace-main[data-view="template"]):has([data-alpha-registration-section="questions"][aria-expanded="true"]) {
+    grid-template-columns: minmax(31.5rem, 11fr) minmax(0, 13fr);
+  }
+}
+
+@media (825px < width <= 900px) {
+  .workspace-layout:not(.is-sidebar-collapsed):has(> .workspace-main[data-view="template"]):has([data-alpha-registration-section="questions"][aria-expanded="true"]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .workspace-layout:has([data-alpha-registration-section="questions"][aria-expanded="true"]) > .workspace-sidebar {
+    position: static;
+    min-height: 0;
+    max-height: clamp(20rem, 48dvh, 36rem);
+  }
+
+  .workspace-layout:has([data-alpha-registration-section="questions"][aria-expanded="true"]) .workspace-sidebar-body {
+    max-height: none;
+    overflow: auto;
+  }
+
+  .workspace-layout:has([data-alpha-registration-section="questions"][aria-expanded="true"]) > .workspace-main[data-view="template"] {
+    min-height: 0;
+  }
+
+  .alpha-redo-problem-header:only-child {
+    grid-template-columns: max-content minmax(4rem, 6rem) minmax(5rem, 8rem);
+    align-items: center;
+    flex-basis: auto;
+  }
+}
+
+@container (max-width: 33rem) {
   .alpha-redo-side {
     grid-template-columns: minmax(0, 1fr);
     row-gap: .38rem;
+    --redo-major-width: 4rem;
+    --redo-column-gap: .32rem;
+    --redo-cell-gap: .22rem;
+    --redo-small-label: 2.65rem;
+    --redo-image-button: 3.25rem;
+    --redo-criterion-min: 5.2rem;
+    --redo-points-width: 2.85rem;
+    --redo-subquestions-min: calc(var(--redo-small-label) + 2 * var(--redo-image-button) + var(--redo-criterion-min) + var(--redo-points-width) + var(--redo-delete-size) + 5 * var(--redo-cell-gap));
+    --redo-rubric-columns: var(--redo-small-label) var(--redo-image-button) var(--redo-image-button) minmax(var(--redo-criterion-min), 1fr) var(--redo-points-width) var(--redo-delete-size);
   }
 
   .alpha-redo-side-title {
@@ -661,6 +785,34 @@ button.alpha-redo-grid-cell[aria-pressed="true"] {
 
   .alpha-redo-problem-grid {
     grid-column: 1;
+  }
+
+  .alpha-redo-subquestion-head > span,
+  .alpha-redo-subquestion-label,
+  .alpha-redo-subquestion .alpha-redo-grid-cell {
+    padding-inline: .12rem;
+  }
+
+  .alpha-redo-subquestion :is(select, input[type="number"]),
+  .alpha-redo-problem-header select {
+    padding-inline: .22rem;
+  }
+}
+
+@container (max-width: 26.25rem) {
+  .alpha-redo-problem-grid {
+    flex-direction: column;
+  }
+
+  .alpha-redo-problem-header {
+    grid-template-columns: max-content minmax(4rem, 6rem) minmax(5rem, 8rem);
+    align-items: center;
+    flex-basis: auto;
+  }
+
+  .alpha-redo-subquestions {
+    min-width: var(--redo-subquestions-min);
+    flex-basis: auto;
   }
 }
 
@@ -672,6 +824,23 @@ button.alpha-redo-grid-cell[aria-pressed="true"] {
   .alpha-redo-grid-cell {
     min-height: 2.75rem;
   }
+
+  .alpha-import-zoom-controls input[type="range"],
+  button.alpha-import-preview-pan,
+  .alpha-redo-subquestion :is(select, input[type="number"]) {
+    min-height: 2.75rem;
+  }
+}
+
+.alpha-redo-bulk-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem .6rem;
+  align-items: end;
+}
+
+.alpha-redo-bulk-points .field {
+  flex: 0 1 8.25rem;
 }
 
 .alpha-redo-registration-guide {
