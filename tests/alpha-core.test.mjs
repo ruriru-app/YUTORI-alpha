@@ -10,6 +10,29 @@ async function feature(path, name) {
   return module[name];
 }
 
+test('stores palette preferences for Alpha without overwriting the original app settings', async (t) => {
+  const keys = new Map([['yutori_palette_settings_v1', 'original layout'], ['yutori_palette_drag_v024', 'original position']]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key) => keys.get(key), setItem: (key, value) => keys.set(key, value), removeItem: (key) => keys.delete(key),
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  const { loadPaletteSettings, loadPalettePosition, savePaletteSettings, savePalettePosition } =
+    await import('../alpha-palette-settings.mjs');
+  assert.deepEqual(loadPaletteSettings(), { position: 'top-right', size: 'medium', direction: 'horizontal' });
+  savePalettePosition({ left: 65, top: 115 });
+  assert.deepEqual(loadPalettePosition(), { left: 65, top: 115 });
+  const settings = { position: 'bottom-left', size: 'large', direction: 'vertical' };
+  assert.equal(savePaletteSettings(settings, { resetPosition: true }), true);
+  assert.deepEqual(loadPaletteSettings(), settings);
+  assert.equal(loadPalettePosition(), null);
+  assert.equal(keys.get('yutori_palette_settings_v1'), 'original layout');
+  assert.equal(keys.get('yutori_palette_drag_v024'), 'original position');
+});
+
 test('rotating a landscape scan swaps both pixel and paper dimensions', async () => {
   const size = await feature('../alpha-media.mjs', 'pageSize');
   assert.deepEqual(size({width: 1500, height: 1000, mmWidth: 297, mmHeight: 210, rotation: 90}),

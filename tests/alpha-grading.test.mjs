@@ -134,3 +134,99 @@ test("keeps valid small fractional scores when adding points", () => {
   assert.equal(result.points, 0.000000003);
   assert.equal(result.max, 0.000000003);
 });
+
+test("the palette toggles only the current matching pen mark and replaces a different mark", async () => {
+  const { paletteStroke } = await import("../alpha-grading.mjs");
+  assert.equal(paletteStroke(undefined, "ok"), "ok");
+  assert.equal(paletteStroke({ mark: "ok" }, "ok"), "");
+  assert.equal(paletteStroke({ mark: "ng" }, "partial"), "partial");
+});
+
+test("palette bulk marking selects only confirmed present answers without a mark on that question", async () => {
+  const { unmarkedPaletteRows } = await import("../alpha-grading.mjs");
+  const blank = structuredClone(submitted);
+  const notesOnly = { ...submitted, grades: { written: { notes: [{ kind: "text", text: "再確認" }] } } };
+  const partiallyMarked = { ...submitted, grades: { written: { mark: "partial", points: 0 } } };
+  const otherQuestion = { ...submitted, grades: { choice: { mark: "ok", points: 2 } } };
+  const absent = { ...submitted, absent: true };
+  const pending = { ...submitted, confirmed: false };
+  const missing = { ...submitted, pages: [null, submitted.pages[1]] };
+  assert.deepEqual(unmarkedPaletteRows([blank, notesOnly, partiallyMarked, otherQuestion, absent, pending, missing], written),
+    [blank, notesOnly, otherQuestion]);
+});
+
+test("the drag bounds leave the palette below the header and inside the viewport", async () => {
+  const { boundPalettePosition } = await import("../alpha-grading.mjs");
+  const viewport = { width: 1000, height: 700, headerBottom: 90 };
+  assert.deepEqual(boundPalettePosition({ left: -20, top: 0 }, { width: 280, height: 112 }, viewport),
+    { left: 8, top: 98 });
+  assert.deepEqual(boundPalettePosition({ left: 900, top: 697 }, { width: 280, height: 112 }, viewport),
+    { left: 712, top: 580 });
+});
+test("pending bulk grading locks the question controls and a failed save restores their previous state", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const ownerDocument = { defaultView: { innerWidth: 1200, innerHeight: 800 }, querySelector: () => null };
+  class GradeNode {
+    constructor(tag, attrs = {}, children = []) {
+      this.tag = tag;
+      this.attrs = attrs;
+      this.children = children;
+      this.handlers = {};
+      this.style = { setProperty() {} };
+      this.dataset = {};
+      this.ownerDocument = ownerDocument;
+      this.isConnected = true;
+    }
+    addEventListener(event, callback) { this.handlers[event] = callback; }
+    setAttribute(key, value) { this.attrs[key] = value; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    getBoundingClientRect() { return { width: 300, height: 100, top: 80, left: 892 }; }
+    async fire(event) { await this.handlers[event]?.({ target: this }); }
+    find(match) {
+      if (match(this)) return this;
+      for (const child of this.children) {
+        if (!(child instanceof GradeNode)) continue;
+        const found = child.find(match);
+        if (found) return found;
+      }
+      return null;
+    }
+  }
+  const el = (tag, attrs, ...children) => new GradeNode(tag, attrs, children);
+  const row = { ...structuredClone(submitted), no: 1, name: "架空児童" };
+  const session = { id: "session", name: "架空テスト", template, cohorts: [{ classId: "class", name: "1組", rows: [row] }] };
+  const root = el("main", {});
+  let rejectSave;
+  let saves = 0;
+  const save = () => {
+    saves += 1;
+    return new Promise((resolve, reject) => { rejectSave = reject; });
+  };
+  renderGrade({ root, el, state: { sessions: [session] }, save, message() {}, media: { crop: async () => el("canvas", {}) } },
+    "session", "class");
+  const byLabel = (label) => root.find(node => node.attrs["aria-label"] === label);
+  const byText = (label) => root.find(node => node.tag === "button" && node.children[0] === label);
+  const picker = byLabel("採点する設問");
+  const initial = byLabel("この設問の部分点初期値");
+  const previous = byText("前の設問");
+  const next = byText("次の設問");
+  assert.equal(previous.disabled, true);
+  assert.equal(next.disabled, false);
+  const pending = root.find(node => node.attrs["data-alpha-palette-fill"] === "ok").fire("click");
+  assert.equal(row.grades.written.mark, "ok");
+  assert.deepEqual([picker.disabled, initial.disabled, previous.disabled, next.disabled], [true, true, true, true]);
+
+  picker.value = "1";
+  await picker.fire("change");
+  initial.valueAsNumber = 1;
+  await initial.fire("change");
+  assert.equal(picker.value, "0");
+  assert.equal(initial.value, 2);
+  assert.equal(saves, 1);
+
+  rejectSave(new Error("保存失敗"));
+  await pending;
+  assert.equal(row.grades.written, undefined);
+  assert.deepEqual([picker.disabled, initial.disabled, previous.disabled, next.disabled], [false, false, true, false]);
+});

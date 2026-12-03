@@ -1,3 +1,5 @@
+import { loadPaletteSettings, loadPalettePosition, savePalettePosition } from "./alpha-palette-settings.mjs";
+
 const marks = {
   ok: { symbol: "○", label: "正解", asset: "grade-circle-hand.svg" },
   ng: { symbol: "×", label: "不正解", asset: "grade-cross-hand.svg" },
@@ -67,12 +69,16 @@ export function studentResult(template, row) {
   return { status, points, max, byCriterion };
 }
 
-export function setQuestionGrade(row, question, mark, points) {
-  row.grades ??= {};
-  const notes = row.grades[question.id]?.notes ?? [];
+function questionGradeValue(row, question, mark, points) {
+  const notes = row.grades?.[question.id]?.notes ?? [];
   const grade = { points: awarded({ mark, points }, scoreLimit(question.points)), notes };
   if (Object.hasOwn(marks, mark)) grade.mark = mark;
-  row.grades[question.id] = grade;
+  return grade;
+}
+
+export function setQuestionGrade(row, question, mark, points) {
+  const grade = questionGradeValue(row, question, mark, points);
+  writePaletteGrade(row, question.id, grade);
   return grade;
 }
 
@@ -108,6 +114,143 @@ function rosterName(row) {
   return `${row.no}番 ${row.name}`;
 }
 
+export function paletteStroke(grade, pen) {
+  return grade?.mark === pen ? "" : pen;
+}
+
+export function unmarkedPaletteRows(rows, question) {
+  const page = questionPage(question);
+  return rows.filter(row => row.confirmed && !row.absent && row.pages?.[page] && !hasMark(row.grades?.[question.id]));
+}
+
+const paletteGutter = 8;
+
+export function boundPalettePosition({ left, top }, size, viewport) {
+  const topEdge = viewport.headerBottom + paletteGutter;
+  const clamp = (value, start, end) => Math.round(Math.max(start, Math.min(value, end)));
+  return {
+    left: clamp(left, paletteGutter, viewport.width - size.width - paletteGutter),
+    top: clamp(top, topEdge, viewport.height - size.height - paletteGutter),
+  };
+}
+
+function attachPaletteDrag(palette, handle) {
+  const doc = palette.ownerDocument;
+  const viewport = doc.defaultView;
+  const header = doc.querySelector(".topbar");
+  const headerBottom = () => Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
+
+  function measure() {
+    const bounds = palette.getBoundingClientRect();
+    palette.style.setProperty("--palette-header", headerBottom() + "px");
+    palette.style.setProperty("--palette-width-measured", bounds.width + "px");
+    palette.style.setProperty("--palette-height-measured", bounds.height + "px");
+  }
+
+  function place(position, persist = false) {
+    palette.dataset.dragged = "true";
+    palette.style.setProperty("--palette-left", position.left + "px");
+    palette.style.setProperty("--palette-top", position.top + "px");
+    if (persist) savePalettePosition(position);
+  }
+
+  function move(left, top, persist) {
+    const size = palette.getBoundingClientRect();
+    const bounds = { width: viewport.innerWidth, height: viewport.innerHeight, headerBottom: headerBottom() };
+    const position = boundPalettePosition({ left, top }, size, bounds);
+    place(position, persist);
+    return position;
+  }
+
+  let drag = null;
+  handle.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || drag) return;
+    const { left, top } = palette.getBoundingClientRect();
+    drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left, top, last: null };
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", event => {
+    if (event.pointerId !== drag?.pointer) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.last && Math.hypot(dx, dy) < 3) return;
+    drag.last = move(drag.left + dx, drag.top + dy);
+  });
+  function finishDrag(event) {
+    if (event.pointerId !== drag?.pointer) return;
+    if (drag.last) savePalettePosition(drag.last);
+    drag = null;
+  }
+  handle.addEventListener("pointerup", finishDrag);
+  handle.addEventListener("pointercancel", finishDrag);
+  handle.addEventListener("lostpointercapture", finishDrag);
+  handle.addEventListener("keydown", event => {
+    const shift = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!shift || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    const { left, top } = palette.getBoundingClientRect();
+    const step = event.shiftKey ? 32 : 12;
+    move(left + shift[0] * step, top + shift[1] * step, true);
+  });
+
+  measure();
+  const stored = loadPalettePosition();
+  if (stored) place(stored);
+  if (viewport.ResizeObserver) {
+    const observer = new viewport.ResizeObserver(() => {
+      if (palette.isConnected) measure();
+      else observer.disconnect();
+    });
+    observer.observe(palette);
+    if (header) observer.observe(header);
+  }
+}
+
+function gradingMarkButton(el, mark, apply, attrs = {}) {
+  const info = marks[mark];
+  const image = el("img", { src: new URL("./assets/" + info.asset, import.meta.url).href, alt: "", width: 23, height: 23 });
+  const button = makeButton(el, image, apply, { "aria-label": info.label, title: info.label, ...attrs });
+  image.addEventListener("error", () => button.replaceChildren(info.symbol), { once: true });
+  return button;
+}
+
+function createGradingPalette(el, choosePen, fill, undo) {
+  const settings = loadPaletteSettings();
+  const handle = makeButton(el, "移動 ⋮⋮", () => {}, {
+    class: "alpha-grade-palette-grip", "data-alpha-palette-drag": "",
+    "aria-label": "採点パレットを移動", title: "ドラッグまたは矢印キーで移動",
+  });
+  const markButtons = Object.keys(marks).map(mark => [mark, gradingMarkButton(el, mark, () => choosePen(mark), {
+    class: "alpha-grade-palette-mark", "data-alpha-palette-mark": mark,
+    "aria-label": marks[mark].label + "のペンを選択", title: marks[mark].label + "のペンを選択",
+  })]);
+  const fillButtons = ["ok", "ng"].map(mark => makeButton(el, "残りを" + marks[mark].symbol, () => fill(mark), {
+    "data-alpha-palette-fill": mark,
+  }));
+  const clear = makeButton(el, "ペンを解除", () => choosePen(""), { "data-alpha-palette-clear": "" });
+  const undoButton = makeButton(el, "一括を取り消す", undo, { "data-alpha-palette-undo": "" });
+  const palette = el("aside", {
+    class: "alpha-grade-palette", "aria-label": "採点パレット",
+    "data-position": settings.position, "data-size": settings.size, "data-direction": settings.direction,
+  }, el("div", { class: "alpha-grade-palette-tools" }, handle, clear, undoButton),
+  el("div", { class: "alpha-grade-palette-actions" },
+    el("div", { class: "alpha-grade-palette-pens" }, ...markButtons.map(([, button]) => button)),
+    el("div", { class: "alpha-grade-palette-fill" }, ...fillButtons)));
+
+  function refresh(pen, canFill, canUndo, busy) {
+    for (const [mark, button] of markButtons) button.setAttribute("aria-pressed", String(pen === mark));
+    clear.disabled = !pen || busy;
+    for (const button of fillButtons) button.disabled = !canFill || busy;
+    undoButton.disabled = !canUndo || busy;
+  }
+  return { palette, handle, refresh };
+}
+
+function writePaletteGrade(row, id, grade) {
+  if (grade) (row.grades ??= {})[id] = grade;
+  else if (row.grades) delete row.grades[id];
+}
+
 export function renderGrade(ctx, sessionId, classId) {
   const { root, state, el, media, sidebar } = ctx;
   const session = state.sessions.find(item => item.id === sessionId);
@@ -123,7 +266,14 @@ export function renderGrade(ctx, sessionId, classId) {
   const selectedQuestions = session.currentQuestions ??= {};
   let index = Math.max(0, questions.findIndex(question => question.id === selectedQuestions[classId]));
   let selectedRow = 0;
+  let pen = session.paletteMark === "" || Object.hasOwn(marks, session.paletteMark) ? session.paletteMark : "ok";
+  let paletteBusy = false;
+  let lastBulk = null;
+  let markViews = [];
+  let cropLabels = [];
+  let refreshQuestionTools = () => {};
   const screen = el("section", { class: "grade-screen", "aria-label": "設問別採点" });
+  const tools = questions.length ? createGradingPalette(el, choosePen, fillRemaining, undoBulk) : null;
   const summary = el("p", { "aria-live": "polite" });
   const remaining = el("p", { class: "muted" });
   const editor = el("div", { class: "grade-layout" });
@@ -145,7 +295,9 @@ export function renderGrade(ctx, sessionId, classId) {
     if (questionTools) sidebar.append(questionTools);
   }
   screen.append(header, editor);
+  if (tools) screen.append(tools.palette);
   root.replaceChildren(screen);
+  if (tools) attachPaletteDrag(tools.palette, tools.handle);
   updateProgress();
 
   if (questions.length) drawQuestion();
@@ -161,19 +313,88 @@ export function renderGrade(ctx, sessionId, classId) {
     }
   }
 
+  function choosePen(next) {
+    if (paletteBusy || pen === next) return;
+    pen = next;
+    session.paletteMark = next;
+    cropLabels.forEach(refresh => refresh());
+    refreshPalette();
+    void store();
+  }
+
+  function undoableEntries(question) {
+    return lastBulk?.questionId === question.id
+      ? lastBulk.entries.filter(({ row, after }) => row.grades?.[question.id] === after) : [];
+  }
+
+  function refreshPalette() {
+    if (!tools) return;
+    const question = questions[index];
+    tools.refresh(pen, unmarkedPaletteRows(cohort.rows, question).length > 0, undoableEntries(question).length > 0, paletteBusy);
+  }
+
+  function refreshBatch() {
+    refreshQuestionTools();
+    markViews.forEach(refresh => refresh());
+    updateProgress();
+    refreshPalette();
+  }
+
+  async function commitBatch(question, entries) {
+    const finished = session.finished;
+    paletteBusy = true;
+    for (const { row, after } of entries) writePaletteGrade(row, question.id, after);
+    session.finished = false;
+    refreshBatch();
+    const saved = await store();
+    if (!saved) {
+      for (const { row, before } of entries) writePaletteGrade(row, question.id, before);
+      session.finished = finished;
+    }
+    paletteBusy = false;
+    refreshBatch();
+    return saved;
+  }
+
+  async function fillRemaining(mark) {
+    if (paletteBusy) return;
+    const question = questions[index];
+    const entries = unmarkedPaletteRows(cohort.rows, question).map(row => ({
+      row, before: row.grades?.[question.id], after: questionGradeValue(row, question, mark),
+    }));
+    if (!entries.length || !await commitBatch(question, entries)) return;
+    lastBulk = { questionId: question.id, entries };
+    refreshPalette();
+    ctx.message(entries.length + "人を一括採点しました。");
+  }
+
+  async function undoBulk() {
+    if (paletteBusy) return;
+    const question = questions[index];
+    const entries = undoableEntries(question).map(({ row, before, after }) => {
+      const notes = after.notes;
+      const restored = notes !== before?.notes && (before || notes?.length) ? { points: 0, ...before, notes } : before;
+      return { row, before: after, after: restored };
+    });
+    if (!entries.length || !await commitBatch(question, entries)) return;
+    lastBulk = null;
+    refreshPalette();
+    ctx.message(entries.length + "人の一括採点を取り消しました。");
+  }
+
   function updateProgress() {
     const current = gradingProgress({ template: session.template, cohorts: [cohort] });
     summary.textContent = `採点済み ${current.complete} / ${cohort.rows.length}人 ・ 採点途中 ${current.partial} ・ 未採点 ${current.ungraded} ・ 答案未確認・不足 ${current.missing} ・ 欠席 ${current.absent}`;
     const progress = session.cohorts.length === 1 ? current : gradingProgress(session);
     const finished = session.finished && progress.ready;
-    finish.disabled = Boolean(finished) || !progress.ready;
+    finish.disabled = paletteBusy || Boolean(finished) || !progress.ready;
     finish.textContent = finished ? "採点完了" : "全クラスの採点を完了";
     remaining.hidden = progress.ready || session.cohorts.length === 1;
     remaining.textContent = `全クラスの残り　採点途中・未採点 ${progress.partial + progress.ungraded}人、答案未確認・不足 ${progress.missing}人`;
   }
 
   async function finishSession() {
-    if (!gradingProgress(session).ready) return;
+    if (paletteBusy || !gradingProgress(session).ready) return;
     session.finished = true;
     updateProgress();
     if (await store()) ctx.message("すべてのクラスの採点を完了しました。");
@@ -184,7 +405,7 @@ export function renderGrade(ctx, sessionId, classId) {
   }
 
   function navigate(nextIndex, focus) {
-    if (!questions[nextIndex] || nextIndex === index) return;
+    if (paletteBusy || !questions[nextIndex] || nextIndex === index) return;
     index = nextIndex;
     selectedQuestions[classId] = questions[index].id;
     drawQuestion(focus);
@@ -198,6 +419,10 @@ export function renderGrade(ctx, sessionId, classId) {
     const defaultPoints = () => Math.min(max, scoreLimit(session.partial?.[question.id] ?? max / 2));
     const initialPartial = numberField(el, max, defaultPoints(), "この設問の部分点初期値");
     initialPartial.addEventListener("change", () => {
+      if (paletteBusy) {
+        initialPartial.value = defaultPoints();
+        return;
+      }
       const value = enteredPoints(initialPartial, max);
       if (value === null) {
         initialPartial.value = defaultPoints();
@@ -212,11 +437,19 @@ export function renderGrade(ctx, sessionId, classId) {
     const picker = el("select", { "aria-label": "採点する設問" },
       ...questions.map((item, position) => el("option", { value: String(position) }, item.label || `設問 ${position + 1}`)));
     picker.value = String(index);
-    picker.addEventListener("change", () => navigate(Number(picker.value), "picker"));
+    picker.addEventListener("change", () => {
+      if (paletteBusy) picker.value = String(index);
+      else navigate(Number(picker.value), "picker");
+    });
     const previous = makeButton(el, "前の設問", () => navigate(index - 1, "previous"));
     const next = makeButton(el, "次の設問", () => navigate(index + 1, "next"));
-    previous.disabled = index === 0;
-    next.disabled = index === questions.length - 1;
+    refreshQuestionTools = () => {
+      picker.disabled = paletteBusy;
+      initialPartial.disabled = paletteBusy;
+      previous.disabled = paletteBusy || index === 0;
+      next.disabled = paletteBusy || index === questions.length - 1;
+    };
+    refreshQuestionTools();
 
     const questionNavigation = el("div", { class: "grade-actions" }, previous, picker, next);
     const partialSettings = el("div", { class: "grade-actions" }, el("label", {}, "部分点の初期値　", initialPartial, " 点"),
@@ -231,6 +464,8 @@ export function renderGrade(ctx, sessionId, classId) {
       questionTools ? null : partialSettings);
     if (questionTools) questionTools.replaceChildren(questionNavigation, partialSettings);
     const cards = el("section", { class: "grade-grid", "aria-label": "設問の答案一覧" });
+    markViews = [];
+    cropLabels = [];
     editor.replaceChildren(questionPanel, cards);
     const focusTarget = { previous, picker, next }[focus];
     if (focusTarget) (focusTarget.disabled ? picker : focusTarget).focus();
@@ -254,16 +489,15 @@ export function renderGrade(ctx, sessionId, classId) {
         continue;
       }
 
-      const crop = makeButton(el, "答案を読み込み中…", openPaper, { class: "grade-crop", "aria-label": `${rosterName(row)}の答案全体を開く` });
+      const crop = makeButton(el, "答案を読み込み中…", () => {
+        if (pen) applyMark(paletteStroke(row.grades?.[question.id], pen));
+        else openPaper();
+      }, { class: "grade-crop" });
+      cropLabels.push(labelCrop);
       const annotation = makeButton(el, "全体・注釈", openPaper);
       const partialPoints = numberField(el, max, defaultPoints(), `${rosterName(row)}の部分点`);
       const pointsField = el("label", {}, partialPoints, " 点");
-      const gradeButtons = new Map(Object.entries(marks).map(([mark, info]) => {
-        const image = el("img", { src: new URL("./assets/" + info.asset, import.meta.url).href, alt: "", width: 23, height: 23 });
-        const button = makeButton(el, image, () => applyMark(mark), { "aria-label": info.label, title: info.label });
-        image.addEventListener("error", () => button.replaceChildren(info.symbol), { once: true });
-        return [mark, button];
-      }));
+      const gradeButtons = new Map(Object.keys(marks).map(mark => [mark, gradingMarkButton(el, mark, () => applyMark(mark))]));
       const clear = makeButton(el, "未採点に戻す", () => applyMark(""));
       partialPoints.addEventListener("change", () => {
         const value = enteredPoints(partialPoints, max);
@@ -286,6 +520,7 @@ export function renderGrade(ctx, sessionId, classId) {
       const controls = el("div", { class: "grade-controls" }, ...gradeButtons.values(), pointsField, clear);
       card.append(student, crop, controls, el("div", { class: "grade-actions" }, annotation));
       cards.append(card);
+      markViews.push(showMark);
       showMark();
       void media.crop(page, question, { maxEdge: 700 }).then(canvas => {
         if (crop.isConnected) crop.replaceChildren(canvas);
@@ -293,7 +528,18 @@ export function renderGrade(ctx, sessionId, classId) {
         crop.textContent = "切り出しを表示できません";
       });
 
+      function labelCrop() {
+        let action = "の答案全体を開く";
+        if (pen) {
+          action = paletteStroke(row.grades?.[question.id], pen)
+            ? "の答案を" + marks[pen].label + "にする" : "の答案を未採点に戻す";
+        }
+        crop.setAttribute("aria-label", rosterName(row) + action);
+        crop.dataset.palettePen = pen;
+      }
+
       function showMark() {
+        labelCrop();
         const grade = row.grades?.[question.id];
         const mark = hasMark(grade) ? grade.mark : "";
         const noteCount = grade?.notes?.length ?? 0;
@@ -307,14 +553,17 @@ export function renderGrade(ctx, sessionId, classId) {
       }
 
       function applyMark(mark, points = row.grades?.[question.id]?.mark === "partial" ? row.grades[question.id].points : defaultPoints()) {
+        if (paletteBusy) return;
         setQuestionGrade(row, question, mark, points);
         session.finished = false;
         showMark();
         updateProgress();
+        refreshPalette();
         void store();
       }
 
       function openPaper() {
+        if (paletteBusy) return;
         openAnswerPaper(ctx, screen, session.template, row, question, () => {
           showMark();
           void store();
@@ -329,6 +578,7 @@ export function renderGrade(ctx, sessionId, classId) {
       keyboardTools.append(el("div", { class: "grade-actions" }, shortcuts,
         makeButton(el, "答案をキーボードで選択", () => focusableCards[selectedRow]?.focus())));
     }
+    refreshPalette();
     cards.addEventListener("keydown", event => {
       if (event.target !== focusableCards[selectedRow]) return;
       const steps = { ArrowUp: -1, ArrowDown: 1 };

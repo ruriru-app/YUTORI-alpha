@@ -1,8 +1,8 @@
-const CACHE_NAME = 'yutori-alpha-v1.3.4';
+const CACHE_NAME = 'yutori-alpha-v1.4.0';
 const PREFIX = 'yutori-alpha-';
 const files = [
   './','./index.html','./alpha.css','./alpha-import.css','./alpha-return.css','./alpha-app.mjs','./alpha-media.mjs',
-  './alpha-store.mjs','./alpha-csv.mjs','./alpha-grading.mjs','./alpha-import.mjs','./alpha-return.mjs','./manifest.webmanifest',
+  './alpha-store.mjs','./alpha-csv.mjs','./alpha-grading.mjs','./alpha-palette-settings.mjs','./alpha-import.mjs','./alpha-return.mjs','./manifest.webmanifest',
   './assets/pdfjs/pdf.min.js','./assets/pdfjs/pdf.worker.min.js','./assets/yutori-app-icon.svg','./assets/settings.svg','./assets/backup.svg',
   './assets/yutori-alpha-logo.svg','./assets/yutori-alpha-symbol.svg',
   './assets/yutori-alpha-symbol-192.png','./assets/yutori-alpha-symbol-512.png',

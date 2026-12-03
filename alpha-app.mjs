@@ -4,6 +4,7 @@ import {parseRoster,groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs'
 import {renderTemplate,renderNewSession,renderAssignments} from './alpha-import.mjs';
 import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
+import {loadPaletteSettings,paletteSettingFields,savePaletteSettings} from './alpha-palette-settings.mjs';
 
 const workspace=document.getElementById('workspace');
 const toast=document.getElementById('site-toast');
@@ -234,8 +235,30 @@ function renderClasses(ctx,editingId) {
     } catch(error) { message(error.message || '復元できませんでした。',true); }
     finally { backupFile.value=''; }
   });
-  root.append(el('section',{class:'panel stack'},el('h2',{},selected?'クラス名簿を編集':'クラス名簿を登録'),form));
+  let paletteSettings=loadPaletteSettings();
+  const paletteFields=paletteSettingFields.map(({key,label,options})=>{
+    const control=optionsOf(options);
+    control.value=paletteSettings[key];
+    control.addEventListener('change',()=>{
+      const updated={...paletteSettings,[key]:control.value};
+      if (savePaletteSettings(updated,{resetPosition:key==='position'})) paletteSettings=updated;
+      else {
+        control.value=paletteSettings[key];
+        message('採点パレットの設定を保存できませんでした。',true);
+      }
+    });
+    return field(label,control);
+  });
+  const palettePanel=el('section',{class:'panel stack',tabindex:-1,'aria-labelledby':'alpha-palette-settings-title'},
+    el('h2',{id:'alpha-palette-settings-title'},'採点パレット設定'),
+    el('div',{class:'fields'},paletteFields),
+    el('p',{class:'muted'},'ドラッグした位置はこの端末に保存されます。表示位置を選び直すと、指定した隅に戻ります。'));
+  root.append(el('section',{class:'panel stack'},el('h2',{},selected?'クラス名簿を編集':'クラス名簿を登録'),form),palettePanel);
   sidebar.append(existing,
+    el('section',{class:'panel stack'},button('採点パレット設定',()=>{
+      palettePanel.scrollIntoView({block:'center'});
+      palettePanel.focus({preventScroll:true});
+    })),
     el('section',{class:'panel stack'},el('h2',{},'バックアップ'),el('p',{class:'muted'},'原本・答案・名簿・採点結果をまとめて保存できます。'),
       el('div',{class:'toolbar'},button('バックアップを保存',saveBackup),
         button('バックアップから復元',()=>backupFile.click())),backupFile));
