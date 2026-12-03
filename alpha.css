@@ -130,12 +130,35 @@ legend {font-weight:650}
 .grade-actions,.grade-controls,.grade-facts,.grade-student {display:flex;gap:.55rem;flex-wrap:wrap;align-items:center}
 .grade-question {display:flex;justify-content:space-between;gap:.8rem;flex-wrap:wrap}
 .grade-screen {gap:.62rem}
-.grade-screen > .panel.grade-layout {gap:.25rem;padding:.62rem .82rem}
-.grade-screen > .panel.grade-layout h1 {font-size:clamp(1.12rem,2.1vw,1.5rem)}
-.grade-screen > .panel.grade-layout > p {margin-top:0;color:var(--muted);font-size:.86rem}
+.grade-screen > .grade-session-info {
+  display:flex;
+  align-items:baseline;
+  gap:.85rem;
+  padding:.62rem .82rem;
+}
+.grade-session-info > :is(h1,p) {flex:0 0 auto;white-space:nowrap}
+.grade-session-info > h1 {font-size:clamp(1.12rem,2.1vw,1.5rem)}
+.grade-session-info > p {margin-top:0;color:var(--muted);font-size:.86rem}
 .grade-screen > .grade-layout:not(.panel) {container-type:inline-size;grid-template-columns:minmax(0,1fr);gap:.58rem}
 .grade-screen [role="tabpanel"] {min-width:0}
-.grade-question-toolbar {display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;gap:.55rem;min-width:0}
+.grade-question-toolbar {display:grid;grid-template-columns:minmax(0,1fr);gap:.18rem;min-width:0;padding:.42rem .65rem .3rem}
+.grade-question-settings {
+  display:flex;
+  align-items:center;
+  gap:.65rem;
+  padding:.34rem .36rem .42rem;
+}
+.grade-session-info,.grade-question-settings {
+  min-width:0;
+  overflow-x:auto;
+  overflow-y:hidden;
+  overscroll-behavior-inline:contain;
+  scrollbar-width:thin;
+  scrollbar-color:#a8c7e8 transparent;
+}
+.grade-question-settings > * {flex:0 0 auto}
+.grade-question-settings > :first-child {margin-inline-start:auto}
+button.grade-question-reset {min-height:2.1rem;padding:.26rem .58rem;font-size:.85rem;white-space:nowrap}
 .grade-tabs {
   display:flex;
   align-items:center;
@@ -170,7 +193,7 @@ button.grade-tab[data-complete="true"]:not([aria-selected="true"]) {border-color
   line-height:1;
   pointer-events:none;
 }
-.grade-rubric-settings {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .6rem;min-width:0}
+.grade-rubric-settings {display:flex;align-items:center;gap:.6rem;min-width:0}
 .grade-full-points,.grade-initial-points,.grade-column-setting {display:inline-flex;align-items:center;gap:.28rem;font-size:.85rem;white-space:nowrap}
 .grade-rubric-settings input {width:3.75rem;min-height:2.1rem;padding:.25rem .33rem;appearance:textfield;font-variant-numeric:tabular-nums}
 .grade-column-setting select {min-height:2.1rem;padding:.24rem .32rem}
@@ -256,17 +279,10 @@ input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearan
 @container (width >= 61rem) {
   .grade-grid {grid-template-columns:repeat(5,minmax(0,1fr))}
 }
-@container (width < 44rem) {
-  .grade-question-toolbar {grid-template-columns:minmax(0,1fr) max-content;gap:.3rem .55rem}
-  .grade-tabs {grid-column:1 / -1}
-}
-@container (width < 29rem) {
-  .grade-question-toolbar {grid-template-columns:minmax(0,1fr)}
-}
 @media (pointer:coarse) {
   .grade-tab {min-height:2.6rem}
   .grade-card-zoom {width:2.25rem;min-height:2.25rem}
-  .grade-rubric-settings input,.grade-column-setting select {min-height:2.5rem}
+  .grade-rubric-settings input,.grade-column-setting select,button.grade-question-reset {min-height:2.5rem}
   button.grade-card-points,input.grade-card-points[type="number"] {min-height:2.25rem}
 }
 

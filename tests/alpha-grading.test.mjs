@@ -352,6 +352,124 @@ test("question tabs show completed grading and update through mark, bulk undo an
   assert.equal(saved.tab(1).attrs["data-complete"], "true");
   assert.equal(saved.tab(2).attrs["data-complete"], "false");
 });
+test("grading info and question controls are grouped in the requested order", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const { byClass, byLabel } = gradeView(renderGrade);
+  const screen = byClass("grade-screen");
+  const info = byClass("grade-session-info");
+  assert.equal(screen.children[0], info);
+  assert.deepEqual(info.children.map(child => child.tag), ["h1", "p"]);
+  assert.equal(info.children[0].children[0], "架空テスト · 1組");
+  assert.match(info.children[1].textContent, /採点済み 0.*未採点 1/);
+
+  const toolbar = byClass("grade-question-toolbar");
+  const settings = byClass("grade-question-settings");
+  assert.deepEqual(toolbar.children, [settings, byClass("grade-tabs")]);
+  assert.deepEqual(settings.children, [byClass("grade-rubric-settings"), byClass("grade-column-setting"), byClass("grade-question-reset")]);
+  assert.deepEqual(settings.children[0].children.map(label => label.children[0]), ["〇配点", "△配点"]);
+  assert.equal(byLabel("横方向の答案数"), settings.children[1].children[1]);
+  assert.equal(settings.children[2].children[0], "この問題の採点をリセット");
+  assert.equal(settings.children[2].disabled, true);
+});
+
+test("focus scrolls the active grading control fully into the settings strip", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const { byClass } = gradeView(renderGrade, { grades: { written: { mark: "ok", points: 4 } } });
+  const settings = byClass("grade-question-settings");
+  const reset = byClass("grade-question-reset");
+  settings.scrollLeft = 20;
+  settings.getBoundingClientRect = () => ({ left: 10, width: 160 });
+  reset.getBoundingClientRect = () => ({ left: 100, right: 210 });
+  await settings.fire("focusin", { target: reset });
+  assert.equal(settings.scrollLeft, 60);
+});
+
+test("question reset confirms and clears only this class and question while keeping notes and the rubric", async t => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const notes = [{ text: "書き方を確認" }];
+  const other = { ...structuredClone(submitted), no: 2, name: "架空児童2" };
+  const absent = { no: 3, name: "架空児童3", absent: true, confirmed: false, pages: [] };
+  const confirm = globalThis.confirm;
+  const prompts = [];
+  let accepted = false;
+  globalThis.confirm = text => { prompts.push(text); return accepted; };
+  t.after(() => { if (confirm === undefined) delete globalThis.confirm; else globalThis.confirm = confirm; });
+  let saves = 0;
+  const { root, row, session, tab, byClass } = gradeView(renderGrade, {
+    source: { ...template, regions: [{ ...written, label: "作文" }, choice, vocabulary] },
+    grades: { written: { mark: "partial", points: 3, notes }, choice: { mark: "ok", points: 2 } },
+    additionalRows: [other, absent], partial: { written: 2 }, save: async () => { saves += 1; },
+  });
+  const originalPages = row.pages;
+  const pool = { written: { mark: "ok", points: 4 }, choice: { mark: "ng", points: 0 } };
+  const anotherClass = { classId: "other", name: "2組", rows: [{
+    ...structuredClone(submitted), grades: { written: { mark: "ok", points: 4 } },
+  }] };
+  const unchangedClass = structuredClone(anotherClass);
+  session.cohorts[0].unassignedGrades = [pool];
+  session.cohorts.push(anotherClass);
+
+  await root.find(node => node.attrs["data-alpha-palette-fill"] === "ng").fire("click");
+  const undo = root.find(node => Object.hasOwn(node.attrs, "data-alpha-palette-undo"));
+  const reset = byClass("grade-question-reset");
+  assert.equal(reset.disabled, false);
+  assert.equal(undo.disabled, false);
+  assert.equal(tab(1).attrs["data-complete"], "true");
+  await reset.fire("click");
+  assert.equal(saves, 1);
+  assert.equal(row.grades.written.mark, "partial");
+  assert.equal(other.grades.written.mark, "ng");
+  assert.equal(tab(1).attrs["data-complete"], "true");
+  assert.match(prompts[0], /1組/);
+  assert.match(prompts[0], /設問1.*作文/);
+  assert.match(prompts[0], /2人.*未割り当て1件/);
+
+  accepted = true;
+  reset.focus();
+  await reset.fire("click", { detail: 0 });
+  assert.equal(reset.ownerDocument.activeElement, tab(1));
+  assert.equal(saves, 2);
+  assert.deepEqual(row.grades.written, { points: 0, notes });
+  assert.equal(row.grades.written.notes, notes);
+  assert.equal(row.pages, originalPages);
+  assert.equal(row.confirmed, true);
+  assert.equal(other.grades.written, undefined);
+  assert.deepEqual(row.grades.choice, { mark: "ok", points: 2 });
+  assert.deepEqual(pool, { choice: { mark: "ng", points: 0 } });
+  assert.deepEqual(anotherClass, unchangedClass);
+  assert.equal(session.template.regions[0].points, 4);
+  assert.equal(session.partial.written, 2);
+  assert.equal(tab(1).attrs["data-complete"], "false");
+  assert.equal(reset.disabled, true);
+  assert.equal(undo.disabled, true);
+});
+
+test("failed question reset restores grades, completion and prior bulk undo", async t => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const confirm = globalThis.confirm;
+  globalThis.confirm = () => true;
+  t.after(() => { if (confirm === undefined) delete globalThis.confirm; else globalThis.confirm = confirm; });
+  let rejectSave;
+  let saves = 0;
+  const save = () => ++saves === 1 ? Promise.resolve() : new Promise((_resolve, reject) => { rejectSave = reject; });
+  const { root, row, tab, byClass } = gradeView(renderGrade, { save });
+  await root.find(node => node.attrs["data-alpha-palette-fill"] === "ok").fire("click");
+  const grade = row.grades.written;
+  const reset = byClass("grade-question-reset");
+  const undo = root.find(node => Object.hasOwn(node.attrs, "data-alpha-palette-undo"));
+  const pending = reset.fire("click");
+  assert.equal(row.grades.written, undefined);
+  assert.equal(reset.disabled, true);
+  assert.equal(undo.disabled, true);
+  assert.equal(tab(1).attrs["data-complete"], "false");
+  rejectSave(new Error("保存失敗"));
+  await pending;
+  assert.equal(row.grades.written, grade);
+  assert.equal(reset.disabled, false);
+  assert.equal(undo.disabled, false);
+  assert.equal(tab(1).attrs["data-complete"], "true");
+});
+
 test("grading maximum and partial defaults commit with Enter or blur within the rubric", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
   const source = { ...template, regions: [{ ...written, points: 1 }, { ...choice, points: 10 }] };
@@ -370,7 +488,7 @@ test("grading maximum and partial defaults commit with Enter or blur within the 
   await initial.fire("keydown", { key: "Enter" });
   assert.equal(initial.value, .5);
   assert.match(messages.at(-1), /満点.*1点/);
-  assert.match(messages.at(-1), /先に「満点」/);
+  assert.match(messages.at(-1), /先に「〇配点」/);
 
   maximum.valueAsNumber = 10;
   await maximum.fire("keydown", { key: "Enter" });
@@ -388,7 +506,7 @@ test("grading maximum and partial defaults commit with Enter or blur within the 
   maximum.valueAsNumber = 4;
   await maximum.fire("change");
   assert.equal(session.template.regions[0].points, 10);
-  assert.match(messages.at(-1), /△の初期値は5点/);
+  assert.match(messages.at(-1), /△配点（初期値）は5点/);
 
   await tab(2).fire("click");
   const nextInitial = byLabel("この設問の部分点初期値");

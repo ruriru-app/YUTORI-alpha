@@ -33,6 +33,10 @@ function hasMark(grade) {
   return Object.hasOwn(marks, grade?.mark);
 }
 
+function hasGradingResult(grade) {
+  return hasMark(grade) || scoreLimit(grade?.points) > 0;
+}
+
 function awarded(grade, max) {
   if (grade?.mark === "ok") return max;
   if (grade?.mark === "partial") return Math.min(max, scoreLimit(grade.points));
@@ -275,6 +279,15 @@ function writePaletteGrade(row, id, grade) {
   else if (row.grades) delete row.grades[id];
 }
 
+function revealHorizontally(scroller, target) {
+  const bounds = target.getBoundingClientRect();
+  const viewport = scroller.getBoundingClientRect();
+  const left = viewport.left + (scroller.clientLeft ?? 0);
+  const right = left + (scroller.clientWidth ?? viewport.width);
+  if (bounds.left < left) scroller.scrollLeft -= Math.ceil(left - bounds.left);
+  else if (bounds.right > right) scroller.scrollLeft += Math.ceil(bounds.right - right);
+}
+
 export function renderGrade(ctx, sessionId, classId) {
   const { root, state, el, media, sidebar } = ctx;
   const session = state.sessions.find(item => item.id === sessionId);
@@ -346,10 +359,22 @@ export function renderGrade(ctx, sessionId, classId) {
     void store();
   });
   const columnsSetting = el("label", { class: "grade-column-setting" }, "横方向の答案数", columnSelect);
+  const reset = makeButton(el, "この問題の採点をリセット", resetQuestion, {
+    class: "danger grade-question-reset", "data-alpha-reset-question": "",
+  });
   const answerPanel = el("div", { id: "alpha-grade-answers", role: "tabpanel" });
   const keyboardTools = questionTools ?? el("div", { class: "grade-layout" });
   if (questions.length) {
-    editor.append(el("div", { class: "grade-question-toolbar" }, tabs, rubricSettings, columnsSetting), answerPanel);
+    const settings = el("div", { class: "grade-question-settings" }, rubricSettings, columnsSetting, reset);
+    settings.addEventListener("focusin", ({ target }) => {
+      const doc = settings.ownerDocument;
+      if (doc?.defaultView?.requestAnimationFrame) {
+        doc.defaultView.requestAnimationFrame(() => {
+          if (settings.isConnected && doc.activeElement === target) revealHorizontally(settings, target);
+        });
+      } else revealHorizontally(settings, target);
+    });
+    editor.append(el("section", { class: "panel grade-question-toolbar" }, settings, tabs), answerPanel);
     if (!questionTools) editor.append(keyboardTools);
   }
   const finish = makeButton(el, "全クラスの採点を完了", finishSession, { class: "primary" });
@@ -358,18 +383,16 @@ export function renderGrade(ctx, sessionId, classId) {
     makeButton(el, "答案の割り当て", () => ctx.go("assign", { sessionId, classId })),
     makeButton(el, "個票を確認", () => ctx.go("individual", { sessionId })));
   const completion = el("div", { class: "grade-actions" }, finish, remaining);
-  const header = el("section", { class: "panel grade-layout" },
-    sidebar ? null : navigation,
-    el("h1", {}, `${session.name} · ${cohort.name}`),
-    summary,
-    sidebar ? null : completion,
-    sidebar ? null : tools?.extra);
+  const header = el("section", { class: "panel grade-layout grade-session-info" },
+    el("h1", {}, `${session.name} · ${cohort.name}`), summary);
   if (sidebar) {
     sidebar.replaceChildren(el("section", { class: "panel grade-layout", "aria-label": "採点の操作" }, navigation, completion));
     if (questionTools) sidebar.append(questionTools);
     if (tools) sidebar.append(el("section", { class: "panel", "aria-label": "採点パレットの補助操作" }, tools.extra));
   }
-  screen.append(header, editor);
+  screen.append(header);
+  if (!sidebar) screen.append(el("section", { class: "panel grade-layout" }, navigation, completion, tools?.extra));
+  screen.append(editor);
   if (tools) screen.append(tools.palette);
   root.replaceChildren(screen);
   if (tools) attachPaletteDrag(tools.palette, tools.handle);
@@ -414,6 +437,9 @@ export function renderGrade(ctx, sessionId, classId) {
     if (!tools) return;
     const question = questions[index];
     tools.refresh(pen, unmarkedPaletteRows(cohort.rows, question).length > 0, undoableEntries(question).length > 0, paletteBusy);
+    const hasSavedResult = cohort.rows.some(row => hasGradingResult(row.grades?.[question.id]))
+      || cohort.unassignedGrades?.some(grades => hasGradingResult(grades?.[question.id]));
+    reset.disabled = paletteBusy || !hasSavedResult;
   }
 
   function refreshBatch() {
@@ -443,6 +469,35 @@ export function renderGrade(ctx, sessionId, classId) {
       for (const { row, before } of entries) writePaletteGrade(row, question.id, before);
       session.finished = finished;
     });
+  }
+
+  async function resetQuestion(event) {
+    if (paletteBusy) return;
+    const question = questions[index];
+    function entriesFor(rows) {
+      return rows.filter(row => hasGradingResult(row.grades?.[question.id])).map(row => {
+        const before = row.grades[question.id];
+        return { row, before, after: before.notes?.length ? questionGradeValue(row, question, "", 0) : undefined };
+      });
+    }
+    const assigned = entriesFor(cohort.rows);
+    const unassigned = entriesFor((cohort.unassignedGrades ?? []).map(grades => ({ grades })));
+    const entries = [...assigned, ...unassigned];
+    if (!entries.length) return;
+
+    const ordinal = `設問${index + 1}`;
+    const label = question.label && question.label !== ordinal ? `${ordinal}（${question.label}）` : ordinal;
+    const count = `${assigned.length}人${unassigned.length ? `・未割り当て${unassigned.length}件` : ""}`;
+    const prompt = `「${cohort.name}」の${label}の採点をリセットしますか？\n対象は${count}です。採点の印と得点を消去し、答案と注釈は残します。`;
+    const doc = reset.ownerDocument;
+    const keyboardReset = event.detail === 0 && doc?.activeElement === reset;
+    if (!globalThis.confirm(prompt) || !await commitBatch(question, entries)) return;
+    if (lastBulk?.questionId === question.id) lastBulk = null;
+    refreshPalette();
+    if (keyboardReset && reset.isConnected && (doc.activeElement === doc.body || doc.activeElement === reset)) {
+      revealActiveTab(true);
+    }
+    ctx.message(`「${cohort.name}」の${label}を未採点に戻しました。`);
   }
 
   async function fillRemaining(mark) {
@@ -521,12 +576,7 @@ export function renderGrade(ctx, sessionId, classId) {
   function revealActiveTab(focus) {
     const activeTab = tabButtons[index];
     if (focus) activeTab.focus({ preventScroll: true });
-    const selected = activeTab.getBoundingClientRect();
-    const viewport = tabs.getBoundingClientRect();
-    const left = viewport.left + (tabs.clientLeft ?? 0);
-    const right = left + (tabs.clientWidth ?? viewport.width);
-    if (selected.left < left) tabs.scrollLeft -= Math.ceil(left - selected.left);
-    else if (selected.right > right) tabs.scrollLeft += Math.ceil(selected.right - right);
+    revealHorizontally(tabs, activeTab);
   }
 
   function navigate(nextIndex, focus) {
@@ -550,7 +600,7 @@ export function renderGrade(ctx, sessionId, classId) {
 
     function reportPartialLimit(attempt) {
       const explanation = attempt > max
-        ? `この設問の満点は${max}点です。${attempt}点の部分点を付けるには、先に「満点」を変更してください。`
+        ? `この設問の満点は${max}点です。${attempt}点の部分点を付けるには、先に「〇配点」を変更してください。`
         : `△の部分点は0〜${max}点で入力してください。`;
       ctx.message(explanation, true);
     }
@@ -598,7 +648,7 @@ export function renderGrade(ctx, sessionId, classId) {
         fullPoints.value = max;
         ctx.message(value < recorded
           ? `すでに${recorded}点の部分点が付いています。満点を下げる前に、該当する部分点を${value}点以下に変更してください。`
-          : `△の初期値は${configured}点です。満点を下げる前に、△の初期値を${value}点以下に変更してください。`, true);
+          : `△配点（初期値）は${configured}点です。満点を下げる前に、△配点を${value}点以下に変更してください。`, true);
         return;
       }
       const previousMax = max;
@@ -630,8 +680,8 @@ export function renderGrade(ctx, sessionId, classId) {
       columnSelect.disabled = paletteBusy;
     };
     refreshQuestionTools();
-    fullPointsField.replaceChildren("満点", fullPoints, "点");
-    initialPoints.replaceChildren("△の初期値", initialPartial, "点");
+    fullPointsField.replaceChildren("〇配点", fullPoints, "点");
+    initialPoints.replaceChildren("△配点", initialPartial, "点");
 
     const cards = el("section", { class: "grade-grid", "aria-label": "設問の答案一覧" });
     currentCards = cards;
