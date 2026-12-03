@@ -229,6 +229,48 @@ async function drawOnOriginal(context) {
 
 const originalPage = { id: 'page', width: 840, height: 1188, mmWidth: 210, mmHeight: 297, dataUrl: 'data:image/png;base64,AA==' };
 
+test('switches the editing page from the placement heading and stores each score area on that page', async () => {
+  const criterion = '観点１';
+  const front = { id: 'front-score', kind: 'score', label: '表の得点', page: 0, scope: 0, criterion,
+    x: .1, y: .2, w: .1, h: .1 };
+  const template = { id: 'test', name: '両面テスト', subject: '', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }], regions: [front] };
+  const context = viewContext({ templates: [template] });
+  renderTemplate(context, 'test');
+
+  const pageButton = (index) => context.root.find((node) => node.attrs['data-alpha-placement-page'] === String(index));
+  const scoreButton = () => context.root.find((node) => node.attrs['data-alpha-basic-criterion'] === criterion);
+  const choose = (label) => context.root.find((node) =>
+    node.tag === 'label' && node.children[0]?.textContent === label).find((node) => node.tag === 'select');
+  assert.equal(pageButton(0)?.textContent, '1/2');
+  assert.equal(pageButton(1).textContent, '2/2');
+  assert.equal(pageButton(0).attrs['aria-pressed'], 'true');
+  assert.equal(scoreButton().attrs['data-registered'], 'true');
+
+  await pageButton(1).fire('click');
+  assert.equal(pageButton(1).attrs['aria-pressed'], 'true');
+  assert.equal(choose('編集中のページ').value, '1');
+  assert.ok(control(context, 'h2', '原本 2 / 2 ページ'));
+  assert.equal(scoreButton().attrs['data-registered'], 'false');
+
+  await scoreButton().fire('click');
+  await drawOnOriginal(context);
+  const scope = choose('集計するページ');
+  scope.value = '1';
+  await scope.fire('change');
+  assert.equal(scoreButton().attrs['data-registered'], 'true');
+
+  const editingPage = choose('編集中のページ');
+  editingPage.value = '0';
+  await editingPage.fire('change');
+  assert.equal(pageButton(0).attrs['aria-pressed'], 'true');
+  assert.ok(control(context, 'h2', '原本 1 / 2 ページ'));
+  await control(context, 'button', '原本を保存').fire('click');
+  assert.deepEqual(context.state.templates[0].regions[0], front);
+  const { page, scope: backScope, x, y, w, h } = context.state.templates[0].regions[1];
+  assert.deepEqual({ page, backScope, x, y, w, h }, { page: 1, backScope: 1, x: .2, y: .25, w: .25, h: .25 });
+});
+
 test('registers an original PDF under the entered template name', async () => {
   const context = viewContext({ templates: [], classes: [], sessions: [] });
   renderTemplate(context, null);

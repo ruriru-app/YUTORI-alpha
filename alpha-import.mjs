@@ -1452,13 +1452,28 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
       ? 'を登録済みです。ドラッグして範囲を変更できます。' : 'をドラッグで指定してください。');
   }
   refreshBasicTargets(basicTarget);
+  const placementPages = draft.pages.length === 2 && ctx.el('div', {
+    class: 'alpha-placement-page-switch', role: 'group', 'aria-label': '位置を指定するページ',
+  }, ...['表', '裏'].map((side, index) => {
+    const label = `${index + 1}/2`;
+    const selected = index === pageIndex;
+    return ctx.el('button', {
+      type: 'button', class: selected ? 'primary' : '', 'data-alpha-placement-page': String(index),
+      'aria-pressed': String(selected), 'aria-label': `${label}（${side}）`, title: `${side}の位置を指定`,
+      onclick: () => {
+        if (selected) return;
+        changes.setPage(index);
+        (ctx.sidebar ?? ctx.root).querySelector?.(`[data-alpha-placement-page="${index}"]`)?.focus({ preventScroll: true });
+      },
+    }, label);
+  }));
   return {
     pageControls: ctx.el('section', { class: 'panel alpha-template-page-actions' }, pageSelect,
       ctx.el('details', { class: 'alpha-registration-page-adjustments', open: changes.pageAdjustmentsOpen,
         ontoggle: ({ target }) => { if (target.isConnected) changes.setPageAdjustmentsOpen(target.open); } },
       ctx.el('summary', {}, 'ページの調整'), pageAdjustments, paperSize)),
     basicControls: basicChoices && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
-      ctx.el('h2', {}, '読み取りと印字の位置'),
+      ctx.el('div', { class: 'alpha-basic-position-heading' }, ctx.el('h2', {}, '読み取りと印字の位置'), placementPages),
       ctx.el('p', { class: 'muted' }, '記名欄は答案と名簿を照合するときに表示されます。'),
       basicChoices, regionList),
     questionControls: section === 'questions' && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },

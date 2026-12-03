@@ -328,6 +328,24 @@ button.alpha-import-box {
   grid-template-columns: repeat(auto-fit, minmax(min(7.75rem, 100%), 1fr));
 }
 
+.alpha-basic-position-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.alpha-placement-page-switch {
+  display: flex;
+  gap: .25rem;
+}
+
+.alpha-placement-page-switch button {
+  min-inline-size: 2.5rem;
+  padding: .3rem .6rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .alpha-template-page-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
