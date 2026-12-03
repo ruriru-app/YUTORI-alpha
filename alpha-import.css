@@ -30,6 +30,11 @@
   border-radius: 10px;
 }
 
+.alpha-import-submit {
+  justify-content: flex-end;
+  padding-inline-end: .8rem;
+}
+
 .alpha-import-file-row p:empty,
 .alpha-import p[aria-live]:empty {
   display: none;

@@ -333,9 +333,12 @@ test('imports a class PDF and sends tentative roster assignments to review', asy
   const context = viewContext({ templates: [template], classes: [schoolClass([2, 1])], sessions: [] });
   renderNewSession(context, 'template-1');
   const file = fileInput(context);
+  const load = control(context, 'button', '答案PDFを読み込む');
+  const form = context.root.find((node) => node.tag === 'fieldset' && node.find((child) => child === file));
+  assert.equal(form.lastElementChild.find((node) => node === load), load);
   file.files = [{ name: '答案.pdf', pages: [originalPage] }];
   await file.fire('change');
-  await control(context, 'button', '答案PDFを読み込む').fire('click');
+  await load.fire('click');
   const [session] = context.state.sessions;
   assert.equal(session.grade, '5年');
   assert.deepEqual(session.cohorts[0].rows.map(({ no, pages, confirmed }) => [no, pages[0]?.sourcePage ?? null, confirmed]), [

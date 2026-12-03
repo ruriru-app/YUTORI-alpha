@@ -1655,10 +1655,11 @@ export function renderNewSession(ctx, templateId, existingSessionId) {
       fileRows.push({ classId: addable.id, files: [] });
       paint();
     }));
+    form.append(ctx.el('div', { class: 'toolbar alpha-import-submit' }, save));
 
     const title = heading(ctx, existing ? 'クラスの答案を追加' : '答案PDFを読み込む',
       `${template.name} · 1人 ${template.pages.length} ページ`);
-    const navigation = ctx.el('div', { class: 'toolbar' }, back, save);
+    const navigation = ctx.el('div', { class: 'toolbar' }, back);
     const uploads = ctx.el('section', { class: 'panel stack' },
       available.length ? ctx.el('p', { class: 'muted' }, 'クラス別に、出席番号順の答案PDFを選びます。') :
         ctx.el('p', { class: 'notice' }, '取り込みに使える名簿がありません。クラス・学年・名簿を確認してください。'),
