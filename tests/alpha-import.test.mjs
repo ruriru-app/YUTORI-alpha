@@ -518,7 +518,10 @@ test('builds a front and back grid and updates the selected image or answer in a
   };
   renderTemplate(context, 'source');
   await openQuestionRegistration(context);
-  await click('大問数を設定');
+  const setMajorCount = control(context, 'button', '大問数を設定');
+  const countToolbar = context.root.find((node) => node.tag === 'div' && node.children.includes(setMajorCount));
+  assert.equal(countToolbar.textContent, setMajorCount.textContent);
+  await setMajorCount.fire('click');
   await setCount('表の大問数', 1);
   await setCount('裏の大問数', 1);
   await click('大問数を反映');
@@ -629,6 +632,8 @@ test('shows continuous numbers for an already-saved nested original without rewr
   const context = viewContext({ templates: [template], sessions: [] });
   renderTemplate(context, 'source');
   await openQuestionRegistration(context);
+  const emptyGroup = context.root.find((node) => node.attrs['data-alpha-redo-problem-id'] === 'front-prompt');
+  assert.equal(emptyGroup.textContent, emptyGroup.lastElementChild.textContent);
   const answer = context.root.find((node) => node.attrs['data-alpha-redo-target'] === 'answer');
   assert.equal(answer.attrs['aria-label'], '裏の大問2 小問1の解答欄（登録済み）');
   await answer.fire('click');

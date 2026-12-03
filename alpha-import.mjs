@@ -896,7 +896,7 @@ function redoRegistrationGrid(ctx, draft, active, selectTarget, refreshCriteria)
           'data-alpha-redo-display-number': String(number),
         }, ctx.el('div', { class: 'alpha-redo-problem-header' },
           ctx.el('h3', {}, '大問' + number), cell({ kind: 'problem', problem }), majorCriterion(problem)),
-        children.length && ctx.el('div', { class: 'alpha-redo-subquestions' },
+        children.length > 0 && ctx.el('div', { class: 'alpha-redo-subquestions' },
           ctx.el('div', { class: 'alpha-redo-subquestion-head', 'aria-hidden': 'true' },
             ...['小問', '問題', '解答欄', '観点', '配点'].map((text) => ctx.el('span', {}, text))),
           ...children.map((subquestion, position) => childRow(problem, subquestion, position))));
@@ -931,7 +931,7 @@ function redoRegistrationPanel(ctx, draft, active, pendingCounts, pendingSubcoun
       pendingSubcounts, '小問数を反映', changes.applySubcounts));
   } else {
     panel.append(ctx.el('div', { class: 'toolbar' }, action(ctx, '大問数を設定', changes.editCounts),
-      problems.length && action(ctx, '小問数を設定', changes.editSubcounts)));
+      problems.length > 0 && action(ctx, '小問数を設定', changes.editSubcounts)));
   }
 
   if (problems.length && (!pendingSubcounts || problems.some((problem) => problem.subquestions))) {
