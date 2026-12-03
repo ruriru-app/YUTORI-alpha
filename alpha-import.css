@@ -67,6 +67,14 @@
   text-align: left;
 }
 
+.alpha-import-roster-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+
 .alpha-import-page {
   position: relative;
   width: min(100%, 46rem);

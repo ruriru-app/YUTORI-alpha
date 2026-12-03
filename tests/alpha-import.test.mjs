@@ -357,6 +357,43 @@ test('confirms a one-page roster assignment from the review screen', async () =>
   assert.equal(context.saved, true);
 });
 
+test('confirms all complete assignments in the current class with one save', async () => {
+  const back = { ...originalPage, id: 'back' };
+  const cohort = createCohort(schoolClass([1, 2, 3, 4, 5, 6]), [
+    [originalPage, back], [originalPage, back], [originalPage, back], [originalPage, null],
+  ], 2);
+  cohort.rows[2].confirmed = true;
+  cohort.rows[5].absent = true;
+  cohort.rows[5].pages = [originalPage, back];
+  const other = createCohort({ ...schoolClass([1]), id: 'class-2', name: '2組' }, [[originalPage, back]], 2);
+  const session = createSession('session', { name: '単元テスト', regions: [], pages: [originalPage, back] }, {}, [cohort, other]);
+  const context = viewContext({ templates: [], classes: [], sessions: [session] });
+  let saves = 0;
+  context.save = async () => { saves += 1; };
+  renderAssignments(context, 'session', 'class-1');
+
+  const confirmAll = () => control(context, 'button', '全員分を確定');
+  assert.equal(confirmAll()?.disabled, false);
+  await confirmAll().fire('click');
+  assert.deepEqual(cohort.rows.map(({ confirmed }) => confirmed), [true, true, true, false, false, false]);
+  assert.equal(other.rows[0].confirmed, false);
+  assert.equal(saves, 1);
+  assert.equal(confirmAll().disabled, true);
+  assert.equal(control(context, 'button', '採点に進む').disabled, false);
+});
+
+test('restores unconfirmed assignments when saving a bulk confirmation fails', async () => {
+  const cohort = createCohort(schoolClass([1, 2]), [[originalPage], [originalPage]], 1);
+  const session = createSession('session', { name: '単元テスト', regions: [], pages: [originalPage] }, {}, [cohort]);
+  const context = viewContext({ templates: [], classes: [], sessions: [session] });
+  context.save = async () => { throw new Error('保存失敗'); };
+  renderAssignments(context, 'session', 'class-1');
+
+  await control(context, 'button', '全員分を確定').fire('click');
+  assert.deepEqual(cohort.rows.map(({ confirmed }) => confirmed), [false, false]);
+  assert.equal(control(context, 'button', '全員分を確定').disabled, false);
+});
+
 test('removing an assignment confirmation reopens a finished assessment', async () => {
   const cohort = createCohort(schoolClass([1]), [[originalPage]], 1);
   cohort.rows[0].confirmed = true;
@@ -861,4 +898,47 @@ test('reordering and rotating original pages keeps numbered crops and their answ
     ['two', '表の問1', 0], ['one', '裏の問1', 1],
   ]);
   assert.deepEqual(template.regions.map(({ label, page, redoProblemId }) => [label, page, redoProblemId]), [['裏の問1', 1, 'one']]);
+});
+
+test('swaps complete answer sets with marks and notes directly from the roster', async () => {
+  const cohort = createCohort(schoolClass([1, 2, 3, 4]),
+    groupScanPages(paper('a-front', 'a-back', 'b-front', 'b-back'), 2), 2);
+  const [first, second, , absent] = cohort.rows;
+  first.confirmed = true;
+  second.confirmed = true;
+  first.grades = { q: { mark: 'partial', points: 2, notes: [{ kind: 'text', text: '採点メモ' }] } };
+  second.grades = { q: { mark: 'ng', points: 0, notes: [] } };
+  const [firstGrades, secondGrades] = [structuredClone(first.grades), structuredClone(second.grades)];
+  absent.absent = true;
+  const session = createSession('session', { name: '架空テスト', regions: [], pages: paper('front', 'back') }, {}, [cohort]);
+  session.finished = true;
+  const context = viewContext({ templates: [], classes: [], sessions: [session] });
+  let saves = 0;
+  context.save = async () => { saves += 1; };
+  renderAssignments(context, 'session', 'class-1');
+
+  const byAttr = (key) => context.root.find((node) => Object.hasOwn(node.attrs, key));
+  const button = context.root.find((node) => node.attrs['data-alpha-assignment-swap-row'] === '0');
+  assert.equal(button.textContent, '答案を入れ替え');
+  await button.fire('click');
+  const select = byAttr('data-alpha-assignment-swap-to');
+  assert.deepEqual(select.children.map((option) => option.attrs.value), ['', '1', '2']);
+  assert.match(select.children.at(-1).textContent, /答案なし/);
+  const apply = byAttr('data-alpha-assignment-apply-swap');
+  assert.equal(apply.disabled, true);
+  select.value = '1';
+  await select.fire('change');
+  assert.equal(apply.disabled, false);
+  await apply.fire('click');
+
+  assert.deepEqual(cohort.rows.map(({ studentId, pages, confirmed }) => [studentId, pageIds(pages), confirmed]), [
+    ['student-1', ['b-front', 'b-back'], false], ['student-2', ['a-front', 'a-back'], false],
+    ['student-3', [null, null], false], ['student-4', [null, null], false],
+  ]);
+  assert.deepEqual(first.grades, secondGrades);
+  assert.deepEqual(second.grades, firstGrades);
+  assert.equal(absent.absent, true);
+  assert.equal(session.finished, false);
+  assert.equal(byAttr('data-alpha-assignment-swap-to'), null);
+  assert.equal(saves, 1);
 });

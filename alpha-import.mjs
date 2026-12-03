@@ -1911,6 +1911,7 @@ export function renderAssignments(ctx, sessionId, classId) {
   }
 
   let active;
+  let swapRow = null;
   let busy = false;
   let observer;
   const loaders = new WeakMap();
@@ -1987,6 +1988,15 @@ export function renderAssignments(ctx, sessionId, classId) {
       `確定 ${confirmed}人 / 名簿 ${cohort.rows.length}人 · 答案なし・ページ不足 ${shortage}人 · 未割り当て ${cohort.unassigned.length}件`,
       incompletePool ? `（うちページ不足 ${incompletePool}件）` : '');
 
+    const eligibleRows = cohort.rows.flatMap((row, index) => row.absent ? [] : [index]);
+    function canSwap(index) {
+      const row = cohort.rows[index];
+      return Boolean(row && !row.absent && hasPaper(row.pages) && eligibleRows.length > 1);
+    }
+    if (!canSwap(swapRow)) swapRow = null;
+    const focusSwapButton = (index) =>
+      view.querySelector?.(`button[data-alpha-assignment-swap-row="${index}"]`)?.focus({ preventScroll: true });
+
     const rows = cohort.rows.map((row, index) => {
       const [status, style] = rowState(row);
       const confirm = action(ctx, row.confirmed ? '確定を解除' : '確定', () => commit(() => {
@@ -1996,6 +2006,59 @@ export function renderAssignments(ctx, sessionId, classId) {
       confirm.disabled = row.absent || !hasPaper(row.pages);
       const detail = action(ctx, '答案を開く', () => open({ row: index }));
       detail.disabled = row.absent;
+      const swapOpen = swapRow === index;
+      const swapId = 'alpha-assignment-swap-' + index;
+      const cancelSwap = () => {
+        if (busy) return;
+        swapRow = null;
+        paint();
+        focusSwapButton(index);
+      };
+      const swap = action(ctx, '答案を入れ替え', () => {
+        if (busy || !canSwap(index)) return;
+        if (swapOpen) {
+          cancelSwap();
+          return;
+        }
+        swapRow = index;
+        paint();
+        view.querySelector?.('select[data-alpha-assignment-swap-to]')?.focus({ preventScroll: true });
+      });
+      swap.disabled = !canSwap(index);
+      swap.setAttribute('data-alpha-assignment-swap-row', String(index));
+      swap.setAttribute('aria-label', rosterName(row) + 'の答案を入れ替え');
+      swap.setAttribute('aria-expanded', String(swapOpen));
+      if (swapOpen) swap.setAttribute('aria-controls', swapId);
+
+      let swapControls = null;
+      if (swapOpen) {
+        let destination = '';
+        const apply = action(ctx, '入れ替える', async () => {
+          if (busy || destination === '') return;
+          const target = Number(destination);
+          apply.disabled = true;
+          await commit(() => {
+            if (!reassignPaper(cohort, { row: index }, { row: target })) return false;
+            swapRow = null;
+            return true;
+          }, { close: true });
+          focusSwapButton(hasPaper(cohort.rows[index].pages) ? index : target);
+        }, 'primary');
+        apply.setAttribute('data-alpha-assignment-apply-swap', '');
+        apply.disabled = true;
+        const targets = eligibleRows.filter((other) => other !== index).map((other) => {
+          const candidate = cohort.rows[other];
+          return [String(other), `${rosterName(candidate)}（${rowState(candidate)[0]}）`];
+        });
+        swapControls = ctx.el('div', { class: 'stack', id: swapId },
+          select(ctx, '入れ替え先の児童', [['', '児童を選択'], ...targets], destination, (value) => {
+            destination = value;
+            apply.disabled = value === '';
+          }, { 'data-alpha-assignment-swap-to': '' }),
+          ctx.el('p', { class: 'muted' }, '答案と採点内容をまとめて入れ替え、2人分の確定を解除します。'),
+          ctx.el('div', { class: 'toolbar' }, apply, action(ctx, '取り消し', cancelSwap)));
+      }
+
       return ctx.el('tr', {},
         ctx.el('td', {}, String(row.no ?? '')),
         ctx.el('th', { scope: 'row' }, row.name),
@@ -2003,13 +2066,29 @@ export function renderAssignments(ctx, sessionId, classId) {
         ctx.el('td', {}, ctx.el('span', { class: `badge ${style}` }, status),
           duplicateNotice(row.pages),
           ctx.el('small', { class: 'alpha-import-page-count' }, `${row.pages.filter(Boolean).length} / ${row.pages.length}ページ`)),
-        ctx.el('td', {}, ctx.el('div', { class: 'alpha-import-row-actions' }, detail, confirm,
-          !hasGrades(row) ? checkbox(ctx, '欠席', row.absent, (checked) => commit(() =>
-            setRowAbsence(cohort, index, checked))) : ctx.el('span', { class: 'muted' }, '採点済み'))));
+        ctx.el('td', {}, ctx.el('div', { class: 'stack' },
+          ctx.el('div', { class: 'alpha-import-row-actions' }, detail, confirm, swap,
+            !hasGrades(row) ? checkbox(ctx, '欠席', row.absent, (checked) => commit(() =>
+              setRowAbsence(cohort, index, checked))) : ctx.el('span', { class: 'muted' }, '採点済み')),
+          swapControls)));
     });
 
+    const pending = cohort.rows.filter((row) => !row.confirmed && !row.absent && session.template.pages.length > 0
+      && session.template.pages.every((_, index) => Boolean(row.pages[index])));
+    const confirmAll = ctx.el('button', {
+      type: 'button', class: 'primary', 'data-alpha-confirm-all': '', title: '全ページが揃った未確認の答案を確定します',
+      onclick: () => {
+        if (busy || !pending.length) return;
+        confirmAll.disabled = true;
+        return commit(() => {
+          for (const row of pending) row.confirmed = true;
+          return true;
+        });
+      },
+    }, '全員分を確定');
+    confirmAll.disabled = busy || !pending.length;
     const roster = ctx.el('section', { class: 'panel stack' },
-      ctx.el('h2', {}, '出席番号順'),
+      ctx.el('div', { class: 'alpha-import-roster-heading' }, ctx.el('h2', {}, '出席番号順'), confirmAll),
       ctx.el('div', { class: 'table-wrap' }, ctx.el('table', { class: 'alpha-import-table' },
         ctx.el('thead', {}, ctx.el('tr', {}, ...['番号', '氏名', '記名欄の筆跡', '状態', '確認・修正'].map((text) =>
           ctx.el('th', { scope: 'col' }, text)))),
