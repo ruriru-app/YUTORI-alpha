@@ -184,7 +184,7 @@ class ViewNode {
   }
 
   async fire(name, args = {}) {
-    return await this.handlers[name]?.({ preventDefault() {}, ...args });
+    return await (this.handlers[name] ?? this.attrs['on' + name])?.({ preventDefault() {}, ...args });
   }
 }
 
@@ -210,6 +210,10 @@ function viewContext(state) {
 const control = (context, tag, text) => context.root.find((node) => node.tag === tag && node.textContent === text);
 const fieldInput = (context, label) => context.root.find((node) =>
   node.tag === 'label' && node.textContent.startsWith(label))?.find((node) => node.tag === 'input');
+async function openQuestionRegistration(context) {
+  const panel = control(context, 'button', '問題登録');
+  if (panel && panel.attrs['aria-expanded'] !== 'true') await panel.fire('click');
+}
 const fileInput = (context) => context.root.find((node) => node.tag === 'input' && node.attrs.type === 'file');
 const exactField = (context, label) => context.root.find((node) =>
   node.tag === 'label' && node.children[0]?.textContent === label)?.find((node) => node.tag === 'input');
@@ -436,6 +440,7 @@ test('registers, previews and saves a teacher model with an adjusted cutout', as
     return new ViewNode('canvas', {}, []);
   };
   renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
   const modelFile = context.root.find((node) => node.tag === 'input' && 'data-alpha-practice-model-pdf' in node.attrs);
   assert.ok(modelFile);
   modelFile.files = [{ name: '模範解答.pdf', pages: [first, second] }];
@@ -482,6 +487,7 @@ test('a shorter replacement model PDF clears an invalid manual page without gues
   const context = viewContext({ templates: [template], classes: [], sessions: [] });
   const replacement = { ...originalPage, id: 'new-one' };
   renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
   const modelFile = context.root.find((node) => node.tag === 'input' && 'data-alpha-practice-model-pdf' in node.attrs);
   modelFile.files = [{ name: '訂正した模範解答.pdf', pages: [replacement] }];
   await modelFile.fire('change');
@@ -511,6 +517,7 @@ test('builds a front and back grid and updates the selected image or answer in a
     await field.fire('input');
   };
   renderTemplate(context, 'source');
+  await openQuestionRegistration(context);
   await click('大問数を設定');
   await setCount('表の大問数', 1);
   await setCount('裏の大問数', 1);
@@ -587,6 +594,7 @@ test('editing an older original maps its linked answers to separate small-questi
   };
   const context = viewContext({ templates: [template], sessions: [] });
   renderTemplate(context, 'source');
+  await openQuestionRegistration(context);
   const activeRow = context.root.find((node) => node.attrs['data-alpha-redo-subquestion-number'] === '2');
   const answer = activeRow?.find((node) => node.attrs['data-alpha-redo-target'] === 'answer');
   assert.equal(answer?.attrs['data-registered'], 'true');
@@ -620,13 +628,92 @@ test('shows continuous numbers for an already-saved nested original without rewr
   const snapshot = structuredClone(template);
   const context = viewContext({ templates: [template], sessions: [] });
   renderTemplate(context, 'source');
+  await openQuestionRegistration(context);
   const answer = context.root.find((node) => node.attrs['data-alpha-redo-target'] === 'answer');
   assert.equal(answer.attrs['aria-label'], '裏の大問2 小問1の解答欄（登録済み）');
   await answer.fire('click');
   const status = context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-redo-status'));
   assert.match(status.textContent, /裏の大問2 小問1の解答欄/);
   await control(context, 'button', '原本を保存').fire('click');
-  assert.deepEqual(context.state.templates[0], snapshot);
+  assert.deepEqual(context.state.templates[0], { ...snapshot, criterionOptions: ['観点１', '観点２', '観点３'] });
+});
+test('sets inherited and per-question rubrics before drawing and preserves direct editor changes', async () => {
+  const template = { id: 'source', name: '架空テスト', subject: '', grade: '', criteria: [], pages: [originalPage],
+    regions: [], redoProblems: [{ id: 'big', page: 0, label: '表の大問1',
+      subquestions: [{ id: 'a', label: '小問1' }, { id: 'b', label: '小問2' }] }] };
+  const context = viewContext({ templates: [template], sessions: [] });
+  const controlBy = (key, value) => context.root.find((node) => node.attrs[key] === value);
+  const changeSelect = async (key, id, value) => {
+    const select = controlBy(key, id);
+    select.value = value;
+    await select.fire('change');
+  };
+  const click = (label) => control(context, 'button', label).fire('click');
+  const openAnswer = (id) => context.root.find((node) =>
+    node.attrs['data-alpha-redo-target'] === 'answer' && node.attrs['data-alpha-redo-subquestion'] === id).fire('click');
+  const points = async (id, value) => {
+    const control = controlBy('data-alpha-redo-minor-points', id);
+    control.valueAsNumber = value;
+    await control.fire('input');
+  };
+
+  renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
+  const major = controlBy('data-alpha-redo-major-criterion', 'big');
+  assert.deepEqual(major.children.map((option) => option.textContent), ['未設定', '観点１', '観点２', '観点３']);
+  assert.equal(controlBy('data-alpha-redo-minor-points', 'a').value, 1);
+  await changeSelect('data-alpha-redo-major-criterion', 'big', '観点１');
+  await changeSelect('data-alpha-redo-minor-criterion', 'b', '観点２');
+  await points('a', 5);
+  await points('b', 3.5);
+  await click('原本を保存');
+
+  assert.deepEqual(context.state.templates[0].criteria, []);
+  assert.deepEqual(context.state.templates[0].regions, []);
+  renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
+  await openAnswer('a');
+  await click('位置を入力して登録');
+  await openAnswer('b');
+  await click('位置を入力して登録');
+  await changeSelect('data-alpha-redo-major-criterion', 'big', '観点３');
+  await changeSelect('data-alpha-redo-minor-criterion', 'b', '');
+  await changeSelect('data-alpha-redo-minor-criterion', 'b', '観点２');
+  const directPoints = context.root.find((node) => Object.hasOwn(node.attrs, 'data-alpha-answer-points'));
+  assert.equal(directPoints.value, 3.5);
+  directPoints.valueAsNumber = 4.5;
+  await directPoints.fire('input');
+  await changeSelect('data-alpha-criterion', directPoints.attrs['data-alpha-answer-points'], '観点１');
+  await click('原本を保存');
+
+  const saved = context.state.templates[0];
+  assert.deepEqual(saved.criteria, ['観点１', '観点３']);
+  assert.deepEqual(saved.regions.map(({ points, criterion }) => [points, criterion]), [[5, '観点３'], [4.5, '観点１']]);
+  assert.deepEqual(saved.redoProblems[0].subquestions.map(({ points, criterion }) => [points, criterion]),
+    [[5, undefined], [4.5, '観点１']]);
+});
+test('a test without assigned criteria saves with total scores and no unused category columns', async () => {
+  const template = { id: 'plain', name: '架空の単語テスト', subject: '', grade: '', criteria: [], pages: [originalPage],
+    regions: [{ id: 'one', kind: 'answer', page: 0, label: '1', points: 2, criterion: '',
+      x: .125, y: .25, w: .25, h: .125 }] };
+  const context = viewContext({ templates: [template], sessions: [] });
+  renderTemplate(context, template.id);
+  await control(context, 'button', '原本を保存').fire('click');
+  const [saved] = context.state.templates;
+  assert.deepEqual(saved.criteria, []);
+  assert.deepEqual(saved.criterionOptions, ['観点１', '観点２', '観点３']);
+  assert.deepEqual(saved.regions, template.regions);
+});
+
+test('count changes cannot silently delete points or criteria recorded before drawing', () => {
+  const template = { pages: paper('front'), regions: [],
+    redoProblems: [{ id: 'big', page: 0, label: '表の大問1', criterion: '観点１',
+      subquestions: [{ id: 'a', label: '小問1', points: 4 }, { id: 'b', label: '小問2' }] }] };
+  const uid = () => 'unused';
+  assert.equal(flow.setRedoProblemCounts(template, [0], uid), false);
+  assert.equal(flow.setRedoSubquestionCounts(template, [0], uid), false);
+  assert.equal(flow.setRedoSubquestionCounts(template, [1], uid), true);
+  assert.deepEqual(template.redoProblems[0].subquestions, [{ id: 'a', label: '小問1', points: 4 }]);
 });
 test('changing a small-question count preserves siblings and rejects deleting crops or assigned answers', () => {
   let id = 0;

@@ -277,10 +277,87 @@ button.alpha-import-box {
   background: rgb(112 73 135 / .10);
 }
 
+.alpha-registration-section,
+.workspace-sidebar-body .panel.alpha-registration-section {
+  padding: 0;
+}
+
+.alpha-registration-trigger {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  gap: .6rem;
+  border: 0;
+  padding: .68rem .8rem;
+  border-radius: 10px;
+  background: transparent;
+  font-size: .98rem;
+  text-align: start;
+}
+
+.alpha-registration-trigger[aria-expanded="true"] {
+  background: var(--accent-light);
+}
+
+.alpha-registration-trigger::after {
+  content: "";
+  flex: 0 0 .45rem;
+  width: .45rem;
+  height: .45rem;
+  margin-inline-end: .15rem;
+  border: solid var(--accent-dark);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.alpha-registration-trigger[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+}
+
+.alpha-registration-section > h2 + .alpha-registration-body {
+  margin-block-start: 0;
+  border-block-start: 1px solid var(--line);
+  padding: .6rem;
+  gap: .6rem;
+}
+
+.alpha-basic-targets {
+  display: grid;
+  gap: .4rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(7.75rem, 100%), 1fr));
+}
+
+.alpha-template-page-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: .6rem;
+}
+
+.alpha-registration-page-adjustments[open] {
+  grid-column: 1 / -1;
+}
+
+.alpha-basic-extra > summary,
+.alpha-registration-page-adjustments > summary,
+.alpha-criterion-settings > summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--accent-dark);
+}
+
+.alpha-basic-extra > summary + *,
+.alpha-registration-page-adjustments > * + *,
+.alpha-criterion-settings > summary + * {
+  margin-block-start: .5rem;
+}
+
 .alpha-redo-grid {
   container-type: inline-size;
-  --redo-column-width: 4.6rem;
+  --redo-major-width: 5.4rem;
   --redo-column-gap: .4rem;
+  --redo-rubric-columns: 3.12rem 3.45rem 3.45rem minmax(6.4rem, 1fr) 3.2rem;
 }
 
 .alpha-redo-grid,
@@ -326,22 +403,49 @@ button.alpha-import-box {
 
 .alpha-redo-subquestions {
   display: grid;
-  flex: 0 0 auto;
-  grid-auto-flow: column;
-  grid-auto-columns: var(--redo-column-width);
-  gap: var(--redo-column-gap);
-}
-
-.alpha-redo-problem-header,
-.alpha-redo-subquestion {
-  display: grid;
-  min-width: 0;
-  gap: .23rem;
+  flex: 1 0 20.8rem;
   align-content: start;
+  gap: .25rem;
 }
 
 .alpha-redo-problem-header {
-  flex: 0 0 var(--redo-column-width);
+  display: grid;
+  flex: 0 0 var(--redo-major-width);
+  min-width: 0;
+  gap: .25rem;
+  align-content: start;
+}
+
+.alpha-redo-subquestion-head,
+.alpha-redo-subquestion {
+  display: grid;
+  grid-template-columns: var(--redo-rubric-columns);
+  gap: .3rem;
+  min-width: 0;
+  align-items: center;
+}
+
+.alpha-redo-subquestion-head {
+  border-block-end: 1px solid var(--line);
+  padding-block: .15rem .3rem;
+  color: var(--accent-dark);
+  font-size: .77rem;
+  font-weight: 700;
+}
+
+.alpha-redo-subquestion-head > span {
+  padding-inline: .2rem;
+}
+
+.alpha-redo-subquestion > .field > span:first-child {
+  display: none;
+}
+
+.alpha-redo-subquestion :is(select,input[type="number"]),
+.alpha-redo-problem-header select {
+  width: 100%;
+  padding-inline: .35rem;
+  font-size: .82rem;
 }
 
 .alpha-redo-problem-header h3,
@@ -374,6 +478,11 @@ button.alpha-import-box {
 .alpha-redo-grid-state {
   color: var(--muted);
   font-size: .7rem;
+  white-space: nowrap;
+}
+
+.alpha-redo-subquestion .alpha-redo-grid-cell {
+  padding-inline: .24rem;
 }
 
 button.alpha-redo-grid-cell[data-registered="true"] {

@@ -221,7 +221,22 @@ function setBoxCoordinate(rect, key, value) {
   rect[key] = clamp(value / 100, ...limits[key]);
 }
 
+const starterCriteria = ['観点１', '観点２', '観点３'];
 const redoCountLimit = 200;
+
+function templateCriterionOptions(template) {
+  return [...new Set((template.criterionOptions ?? template.criteria ?? []).filter(Boolean))];
+}
+
+function criterionChoicesFor(template, initial) {
+  return [['', initial], ...templateCriterionOptions(template).map((criterion) => [criterion, criterion])];
+}
+
+function syncTemplateCriterionList(template) {
+  if (!template.criterionOptions) return;
+  const used = new Set(template.regions.filter(({ kind }) => kind === 'answer').map(({ criterion }) => criterion));
+  template.criteria = templateCriterionOptions(template).filter((criterion) => used.has(criterion));
+}
 const redoProblems = (template) => template.redoProblems ?? [];
 const redoSubquestions = (problem) => problem.subquestions ?? [];
 const redoPageName = (page) => ['表', '裏'][page] ?? (page + 1) + 'ページ目';
@@ -240,6 +255,71 @@ const redoRegistrationLabel = (template, problem) => redoProblemLabel(problem.pa
 
 function linkedRedoAnswers(template, problem) {
   return template.regions.filter(({ kind, redoProblemId }) => kind === 'answer' && redoProblemId === problem.id);
+}
+
+function redoAnswerFor(template, problem, subquestion) {
+  return linkedRedoAnswers(template, problem).find(({ redoSubquestionId }) => redoSubquestionId === subquestion.id);
+}
+
+function redoSlotForRegion(template, region) {
+  const problem = redoProblems(template).find(({ id }) => id === region.redoProblemId);
+  const subquestion = problem && redoSubquestions(problem).find(({ id }) => id === region.redoSubquestionId);
+  return subquestion ? { problem, subquestion } : null;
+}
+
+function redoCriterionChoice(problem, subquestion, answer) {
+  if (subquestion.criterion != null) return subquestion.criterion;
+  return problem.criterion == null ? answer?.criterion ?? '' : '';
+}
+
+function effectiveRedoCriterion(problem, subquestion, answer) {
+  return redoCriterionChoice(problem, subquestion, answer) || problem.criterion || '';
+}
+
+const redoPoints = (subquestion, answer) => subquestion.points ?? answer?.points ?? 1;
+const redoInheritLabel = (problem) => (problem.criterion || '未設定') + '（大問）';
+
+function setRedoSubquestionCriterion(problem, subquestion, answer, criterion) {
+  subquestion.criterion = criterion;
+  if (answer) answer.criterion = effectiveRedoCriterion(problem, subquestion);
+}
+
+function setRedoMajorCriterion(template, problem, criterion) {
+  const answers = linkedRedoAnswers(template, problem);
+  if (problem.criterion == null) {
+    for (const answer of answers) {
+      const slot = redoSubquestions(problem).find(({ id }) => id === answer.redoSubquestionId);
+      if (slot && slot.criterion == null && answer.criterion) slot.criterion = answer.criterion;
+    }
+  }
+  problem.criterion = criterion;
+  for (const answer of answers) {
+    const slot = redoSubquestions(problem).find(({ id }) => id === answer.redoSubquestionId);
+    if (slot) answer.criterion = effectiveRedoCriterion(problem, slot);
+  }
+}
+
+function replaceTemplateCriterion(template, previous, next) {
+  if (!previous || previous === next) return;
+  for (const problem of redoProblems(template)) {
+    if (problem.criterion === previous) problem.criterion = next;
+    for (const slot of redoSubquestions(problem)) {
+      if (slot.criterion === previous) slot.criterion = next;
+    }
+  }
+  for (const region of template.regions) {
+    if (region.criterion === previous) region.criterion = next;
+    const linked = region.kind === 'answer' && redoSlotForRegion(template, region);
+    if (linked) region.criterion = effectiveRedoCriterion(linked.problem, linked.subquestion, region);
+  }
+}
+
+function saveLinkedRubric(template, region) {
+  const linked = redoSlotForRegion(template, region);
+  if (!linked) return;
+  const { problem, subquestion } = linked;
+  subquestion.points ??= redoPoints(subquestion, region);
+  subquestion.criterion ??= redoCriterionChoice(problem, subquestion, region);
 }
 
 function redoSubquestionPlaced(template, problem, subquestion) {
@@ -269,8 +349,9 @@ export function setRedoProblemCounts(template, counts, uid) {
   if (counts.length !== template.pages.length || !counts.every(validRedoCount)) return false;
   const slotsByPage = template.pages.map((_, page) => redoProblems(template).filter((problem) => problem.page === page));
   if (slotsByPage.some((slots, page) => slots.slice(counts[page]).some((problem) =>
-    validPageRect(template.pages, problem) || linkedRedoAnswers(template, problem).length ||
-    redoSubquestions(problem).some((slot) => redoSubquestionPlaced(template, problem, slot))))) return false;
+    problem.criterion || validPageRect(template.pages, problem) || linkedRedoAnswers(template, problem).length ||
+    redoSubquestions(problem).some((slot) => slot.criterion || redoPoints(slot) !== 1 ||
+      redoSubquestionPlaced(template, problem, slot))))) return false;
   template.redoProblems = slotsByPage.flatMap((slots, page) => Array.from({ length: counts[page] }, (_, index) =>
     slots[index] ?? { id: uid(), page, label: redoProblemLabel(page, index + 1) }));
   return true;
@@ -282,7 +363,7 @@ export function setRedoSubquestionCounts(template, counts, uid) {
   if (problems.some((problem, index) => {
     const linked = new Set(linkedRedoAnswers(template, problem).map(({ redoSubquestionId }) => redoSubquestionId));
     return redoSubquestions(problem).slice(counts[index]).some((slot) =>
-      linked.has(slot.id) || redoSubquestionPlaced(template, problem, slot));
+      linked.has(slot.id) || slot.criterion || redoPoints(slot) !== 1 || redoSubquestionPlaced(template, problem, slot));
   })) return false;
   problems.forEach((problem, index) => {
     const slots = redoSubquestions(problem);
@@ -547,17 +628,23 @@ function criterionError(template) {
   return question ? `${question.label ? `「${question.label}」` : '解答欄'}の観点を選択してください。` : '';
 }
 
-function editRegion(ctx, draft, region, repaint, refreshBox) {
+function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria) {
+  const linked = region.kind === 'answer' ? redoSlotForRegion(draft, region) : null;
   const criterionChoices = (label, allLabel) => select(ctx, label,
-    [['', allLabel], ...draft.criteria.filter(Boolean).map((criterion) => [criterion, criterion])],
-    region.criterion, (criterion) => { region.criterion = criterion; }, { 'data-alpha-criterion': region.id });
+    criterionChoicesFor(draft, linked ? redoInheritLabel(linked.problem) : allLabel),
+    linked ? redoCriterionChoice(linked.problem, linked.subquestion, region) : region.criterion, (criterion) => {
+      if (linked) setRedoSubquestionCriterion(linked.problem, linked.subquestion, region, criterion);
+      else region.criterion = criterion;
+      refreshCriteria?.();
+    }, { 'data-alpha-criterion': region.id });
   const fields = [
     select(ctx, '範囲の種類', regionKinds, region.kind, (kind) => {
-      region.kind = kind;
       if (kind !== 'answer') {
+        saveLinkedRubric(draft, region);
         delete region.redoProblemId;
         delete region.redoSubquestionId;
       }
+      region.kind = kind;
       repaint();
     }),
     input(ctx, '表示名', region.label, (control) => {
@@ -578,21 +665,31 @@ function editRegion(ctx, draft, region, repaint, refreshBox) {
     const assigned = new Set(answers.filter((answer) => answer !== region).map(({ redoSubquestionId }) => redoSubquestionId));
     const targets = redoProblems(draft).flatMap((problem) => redoSubquestions(problem)
       .filter((slot) => !assigned.has(slot.id))
-      .map((slot) => ({ id: slot.id, problem, label: redoRegistrationLabel(draft, problem) + ' ' + slot.label })));
+      .map((slot) => ({ id: slot.id, problem, slot, label: redoRegistrationLabel(draft, problem) + ' ' + slot.label })));
     fields.push(
       ctx.el('div', { class: 'toolbar' }, ctx.el('span', { class: 'muted' }, `採点順 ${order + 1} / ${answers.length}`), up, down),
       input(ctx, '模範解答', region.answer, (control) => { region.answer = control.value; }),
       input(ctx, '配点', region.points, (control) => {
-        if (control.valueAsNumber >= 0) region.points = control.valueAsNumber;
-      }, { type: 'number', min: 0, step: 'any' }),
+        const points = control.valueAsNumber;
+        if (!Number.isFinite(points) || points < 0) return;
+        region.points = points;
+        if (linked) linked.subquestion.points = points;
+        refreshCriteria?.('points');
+      }, { type: 'number', min: 0, step: 'any', 'data-alpha-answer-points': region.id }),
       criterionChoices('観点', '未設定'),
       targets.length ? select(ctx, '対応する解き直しの設問',
         [['', '紐づけない'], ...targets.map(({ id, label }) => [id, label])],
         region.redoSubquestionId, (id) => {
           const target = targets.find((item) => item.id === id);
+          saveLinkedRubric(draft, region);
           if (target) {
-            region.redoProblemId = target.problem.id;
-            region.redoSubquestionId = target.id;
+            const { problem, slot } = target;
+            slot.points ??= redoPoints(slot, region);
+            if (slot.criterion == null && region.criterion && region.criterion !== problem.criterion) slot.criterion = region.criterion;
+            region.redoProblemId = problem.id;
+            region.redoSubquestionId = slot.id;
+            region.points = redoPoints(slot);
+            region.criterion = effectiveRedoCriterion(problem, slot);
           } else {
             delete region.redoProblemId;
             delete region.redoSubquestionId;
@@ -621,6 +718,7 @@ function editRegion(ctx, draft, region, repaint, refreshBox) {
     ...fields,
     ctx.el('div', { class: 'alpha-import-controls alpha-import-coordinates' }, ...coordinates),
     action(ctx, 'この範囲を削除', () => {
+      saveLinkedRubric(draft, region);
       draft.regions = draft.regions.filter((other) => other.id !== region.id);
       repaint();
     }, 'danger'));
@@ -728,14 +826,14 @@ function redoTargetName(template, { kind, problem, subquestion }) {
 function redoTargetRect(template, { kind, problem, subquestion }) {
   if (kind === 'problem') return problem;
   if (kind === 'subquestion') return subquestion;
-  return linkedRedoAnswers(template, problem).find(({ redoSubquestionId }) => redoSubquestionId === subquestion.id);
+  return redoAnswerFor(template, problem, subquestion);
 }
 
 function redoTargetPlaced(template, target, rect = redoTargetRect(template, target)) {
   return validPageRect(template.pages, { ...rect, page: rect?.page ?? target.problem.page });
 }
 
-function redoRegistrationGrid(ctx, draft, active, selectTarget) {
+function redoRegistrationGrid(ctx, draft, active, selectTarget, refreshCriteria) {
   function cell(target) {
     const { kind, problem, subquestion } = target;
     const selected = active?.kind === kind && active.problem.id === problem.id && active.subquestion?.id === subquestion?.id;
@@ -753,6 +851,36 @@ function redoRegistrationGrid(ctx, draft, active, selectTarget) {
     return button;
   }
 
+  function majorCriterion(problem) {
+    return select(ctx, '観点', criterionChoicesFor(draft, '未設定'), problem.criterion, (criterion) => {
+      setRedoMajorCriterion(draft, problem, criterion);
+      refreshCriteria?.();
+    }, { 'aria-label': redoRegistrationLabel(draft, problem) + 'の観点', 'data-alpha-redo-major-criterion': problem.id });
+  }
+
+  function childRow(problem, subquestion, position) {
+    const answer = redoAnswerFor(draft, problem, subquestion);
+    const label = redoRegistrationLabel(draft, problem) + ' ' + subquestion.label;
+    const criterion = select(ctx, '観点', criterionChoicesFor(draft, redoInheritLabel(problem)),
+      redoCriterionChoice(problem, subquestion, answer), (value) => {
+        setRedoSubquestionCriterion(problem, subquestion, answer, value);
+        refreshCriteria?.();
+      }, { 'aria-label': label + 'の観点', 'data-alpha-redo-minor-criterion': subquestion.id,
+        'data-alpha-redo-rubric-problem': problem.id });
+    const points = input(ctx, '配点', redoPoints(subquestion, answer), (control) => {
+      const value = control.valueAsNumber;
+      if (!Number.isFinite(value) || value < 0) return;
+      subquestion.points = value;
+      if (answer) answer.points = value;
+      refreshCriteria?.('points');
+    }, { type: 'number', min: 0, step: 'any', 'aria-label': label + 'の配点',
+      'data-alpha-redo-minor-points': subquestion.id, 'data-alpha-redo-rubric-problem': problem.id });
+    return ctx.el('div', { class: 'alpha-redo-subquestion', 'data-alpha-redo-subquestion-number': String(position + 1) },
+      ctx.el('span', { class: 'alpha-redo-subquestion-label' }, subquestion.label),
+      cell({ kind: 'subquestion', problem, subquestion }), cell({ kind: 'answer', problem, subquestion }),
+      criterion, points);
+  }
+
   const sides = draft.pages.flatMap((_, page) => {
     const problems = redoProblems(draft).filter((problem) => problem.page === page);
     if (!problems.length) return [];
@@ -761,17 +889,17 @@ function redoRegistrationGrid(ctx, draft, active, selectTarget) {
       ctx.el('h3', { class: 'alpha-redo-side-title' }, sideName),
       ...problems.map((problem, index) => {
         const number = redoDisplayNumber(draft, problem);
+        const children = redoSubquestions(problem);
         return ctx.el('section', {
           class: 'alpha-redo-problem-grid', 'data-alpha-redo-page': String(page),
           'data-alpha-redo-problem-id': problem.id, 'data-alpha-redo-problem-number': String(index + 1),
           'data-alpha-redo-display-number': String(number),
         }, ctx.el('div', { class: 'alpha-redo-problem-header' },
-          ctx.el('h3', {}, '大問' + number), cell({ kind: 'problem', problem })),
-        ctx.el('div', { class: 'alpha-redo-subquestions' },
-          ...redoSubquestions(problem).map((subquestion, position) => ctx.el('div', {
-            class: 'alpha-redo-subquestion', 'data-alpha-redo-subquestion-number': String(position + 1),
-          }, ctx.el('span', { class: 'alpha-redo-subquestion-label' }, subquestion.label),
-          cell({ kind: 'subquestion', problem, subquestion }), cell({ kind: 'answer', problem, subquestion })))));
+          ctx.el('h3', {}, '大問' + number), cell({ kind: 'problem', problem }), majorCriterion(problem)),
+        children.length && ctx.el('div', { class: 'alpha-redo-subquestions' },
+          ctx.el('div', { class: 'alpha-redo-subquestion-head', 'aria-hidden': 'true' },
+            ...['小問', '問題', '解答欄', '観点', '配点'].map((text) => ctx.el('span', {}, text))),
+          ...children.map((subquestion, position) => childRow(problem, subquestion, position))));
       }))];
   });
   return ctx.el('div', { class: 'alpha-redo-grid', 'aria-label': '画像と解答欄の登録一覧' }, ...sides);
@@ -807,7 +935,7 @@ function redoRegistrationPanel(ctx, draft, active, pendingCounts, pendingSubcoun
   }
 
   if (problems.length && (!pendingSubcounts || problems.some((problem) => problem.subquestions))) {
-    panel.append(redoRegistrationGrid(ctx, draft, active, changes.selectTarget));
+    panel.append(redoRegistrationGrid(ctx, draft, active, changes.selectTarget, changes.refreshCriteria));
   }
   if (active) panel.append(action(ctx, '通常の範囲登録に戻る', () => changes.selectTarget(null)));
   return panel;
@@ -834,19 +962,64 @@ function guideRedoRegistration(ctx, draft, target, placed, addAtDefault, clearRe
       !placed && action(ctx, '位置を入力して登録', addAtDefault),
       placed && target.kind !== 'answer' && action(ctx, '画像の範囲を解除', clearRect)));
 }
+
+function findBasicRegion(regions, target) {
+  if (!target) return null;
+  const matching = regions.filter((region) => region.kind === target.kind
+    && (target.kind !== 'score' || (region.criterion ?? '') === target.criterion));
+  return matching.find((region) => region.scope == null || region.scope === '' || region.scope === 'all') ?? matching[0];
+}
+
+function basicPlacementControls(ctx, draft, regions, active, selectTarget) {
+  const targets = [
+    { id: 'identity', kind: 'identity', label: '記名欄（名前など）' },
+    { id: 'total', kind: 'score', criterion: '', label: '合計点' },
+    ...templateCriterionOptions(draft).map((criterion) => ({
+      id: 'criterion', kind: 'score', criterion, label: criterion + 'の得点',
+    })),
+  ];
+  const cell = (target) => {
+    const selected = active?.id === target.id && active.criterion === target.criterion;
+    const registered = Boolean(findBasicRegion(regions, target));
+    const status = registered ? '登録済み' : '未登録';
+    return ctx.el('button', {
+      type: 'button', class: 'alpha-redo-grid-cell alpha-basic-target',
+      'data-alpha-basic-target': target.id,
+      ...(target.id === 'criterion' ? { 'data-alpha-basic-criterion': target.criterion } : {}),
+      'data-registered': String(registered), 'aria-pressed': String(selected),
+      'aria-label': target.label + '（' + status + '）', onclick: () => selectTarget(target),
+    }, ctx.el('span', { class: 'alpha-redo-grid-label' }, target.label),
+    ctx.el('span', { class: 'alpha-redo-grid-state', 'aria-hidden': 'true' }, status));
+  };
+  return [
+    ctx.el('div', { class: 'alpha-basic-targets' }, ...targets.map(cell)),
+    ctx.el('details', { class: 'alpha-basic-extra', open: active?.kind === 'stats' || active?.kind === 'model' },
+      ctx.el('summary', {}, 'その他の印字欄'),
+      ctx.el('div', { class: 'alpha-basic-targets' },
+        cell({ id: 'stats', kind: 'stats', label: '統計の印字欄' }),
+        cell({ id: 'model', kind: 'model', label: '模範解答の印字欄' }))),
+  ];
+}
+
 export function renderTemplate(ctx, id) {
   const current = ctx.state.templates.find((template) => template.id === id);
   const draft = current ? structuredClone(current) : {
     id: ctx.uid(), name: '', subject: '', grade: '', criteria: [], pages: [], regions: [],
   };
+  if (!draft.criterionOptions && !draft.criteria?.some(Boolean)) draft.criterionOptions = [...starterCriteria];
   migrateRedoSubquestions(draft, ctx.uid);
   let pageIndex = 0;
   let selectedId = '';
-  let drawingKind = 'answer';
+  let registrationSection = 'basic';
+  let basicTarget = null;
+  let pageAdjustmentsOpen = false;
+  let criterionSettingsOpen = false;
   let activeTarget = null;
   let pendingCounts = null;
   let pendingSubcounts = null;
   let busy = false;
+  let refreshBasicChoices;
+  const blockOffsets = new Map();
   const view = mount(ctx);
   const subcounts = () => redoProblems(draft).map((problem) => problem.subquestions?.length ?? 1);
 
@@ -856,7 +1029,7 @@ export function renderTemplate(ctx, id) {
       return;
     }
     if (!setRedoProblemCounts(draft, pendingCounts, ctx.uid)) {
-      ctx.message('登録済みの大問を減らすには、対象の画像範囲を解除し、解答欄の紐づけを外してください。', true);
+      ctx.message('大問数を減らすには、該当する範囲と解答欄の紐づけを解除し、観点と配点を初期設定に戻してください。', true);
       return;
     }
     pendingCounts = null;
@@ -872,7 +1045,7 @@ export function renderTemplate(ctx, id) {
       return;
     }
     if (!setRedoSubquestionCounts(draft, pendingSubcounts, ctx.uid)) {
-      ctx.message('登録済みの小問を減らすには、対象の画像範囲を解除し、解答欄の紐づけを外してください。', true);
+      ctx.message('小問数を減らすには、該当する範囲と解答欄の紐づけを解除し、観点と配点を初期設定に戻してください。', true);
       return;
     }
     pendingSubcounts = null;
@@ -881,20 +1054,55 @@ export function renderTemplate(ctx, id) {
     paint();
   }
 
-  function refreshCriteria() {
-    for (const control of (ctx.sidebar ?? view).querySelectorAll?.('select[data-alpha-criterion]') ?? []) {
-      const region = draft.regions.find(({ id }) => id === control.getAttribute('data-alpha-criterion'));
-      control.replaceChildren(control.options[0], ...draft.criteria.filter(Boolean).map((criterion) =>
-        ctx.el('option', { value: criterion }, criterion)));
-      control.value = region?.criterion ?? '';
+  function refreshCriteria(mode) {
+    const roots = [ctx.sidebar, view].filter(Boolean);
+    const fields = (selector) => roots.flatMap((root) => Array.from(root.querySelectorAll?.(selector) ?? []));
+    const problems = new Map(redoProblems(draft).map((problem) => [problem.id, problem]));
+    const regions = new Map(draft.regions.map((region) => [region.id, region]));
+    function slotAt(control, attribute) {
+      const problem = problems.get(control.getAttribute('data-alpha-redo-rubric-problem'));
+      const slot = problem && redoSubquestions(problem).find(({ id }) => id === control.getAttribute(attribute));
+      return { problem, slot };
+    }
+    function loadOptions(control, initial, value) {
+      control.replaceChildren(...criterionChoicesFor(draft, initial).map(([key, label]) => ctx.el('option', { value: key }, label)));
+      control.value = value ?? '';
+    }
+    if (mode !== 'points') {
+      for (const control of fields('select[data-alpha-redo-major-criterion]')) {
+        const problem = problems.get(control.getAttribute('data-alpha-redo-major-criterion'));
+        if (problem) loadOptions(control, '未設定', problem.criterion);
+      }
+      for (const control of fields('select[data-alpha-redo-minor-criterion]')) {
+        const { problem, slot } = slotAt(control, 'data-alpha-redo-minor-criterion');
+        if (slot) loadOptions(control, redoInheritLabel(problem), redoCriterionChoice(problem, slot, redoAnswerFor(draft, problem, slot)));
+      }
+      for (const control of fields('select[data-alpha-criterion]')) {
+        const region = regions.get(control.getAttribute('data-alpha-criterion'));
+        if (!region) continue;
+        const linked = region.kind === 'answer' && redoSlotForRegion(draft, region);
+        const initial = linked ? redoInheritLabel(linked.problem) : region.kind === 'answer' ? '未設定' : '全観点';
+        const value = linked ? redoCriterionChoice(linked.problem, linked.subquestion, region) : region.criterion;
+        loadOptions(control, initial, value);
+      }
+      if (typeof refreshBasicChoices === 'function') refreshBasicChoices();
+    }
+    for (const control of fields('input[data-alpha-redo-minor-points]')) {
+      const { problem, slot } = slotAt(control, 'data-alpha-redo-minor-points');
+      if (slot && control !== control.ownerDocument.activeElement) control.value = redoPoints(slot, redoAnswerFor(draft, problem, slot));
+    }
+    for (const control of fields('input[data-alpha-answer-points]')) {
+      const region = regions.get(control.getAttribute('data-alpha-answer-points'));
+      if (region && control !== control.ownerDocument.activeElement) control.value = region.points;
     }
   }
 
   function paint() {
     const registrationHost = ctx.sidebar ?? view;
     const problemBlocks = () => registrationHost.querySelectorAll?.('.alpha-redo-problem-grid') ?? [];
-    const blockOffsets = new Map(Array.from(problemBlocks(), (block) =>
-      [block.getAttribute('data-alpha-redo-problem-id'), block.scrollLeft]));
+    for (const block of problemBlocks()) {
+      if (block.clientWidth) blockOffsets.set(block.getAttribute('data-alpha-redo-problem-id'), block.scrollLeft);
+    }
     function pdfPanel({ title, label, count, empty, errorMessage, apply, model = false }) {
       const progress = ctx.el('p', { class: 'muted', 'aria-live': 'polite' },
         count ? (model ? '模範解答PDF ' : '') + count + 'ページ登録済み' : empty);
@@ -929,6 +1137,7 @@ export function renderTemplate(ctx, id) {
         draft.pages.push(...pages);
         pendingCounts?.push(...pages.map(() => 0));
         activeTarget = null;
+        basicTarget = null;
         selectedId = '';
       },
     });
@@ -946,44 +1155,60 @@ export function renderTemplate(ctx, id) {
       }));
     }
 
-    const criteria = ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, '観点'));
-    draft.criteria.forEach((criterion, index) => {
+    const criteria = ctx.el('details', { class: 'panel alpha-criterion-settings', open: criterionSettingsOpen,
+      ontoggle: ({ target }) => { if (target.isConnected) criterionSettingsOpen = target.open; } },
+      ctx.el('summary', {}, '観点名の設定'));
+    const criterionFields = ctx.el('div', { class: 'stack' });
+    const configuredCriteria = draft.criterionOptions ?? draft.criteria;
+    configuredCriteria.forEach((criterion, index) => {
       let previous = criterion;
-      criteria.append(ctx.el('div', { class: 'alpha-import-controls' },
+      criterionFields.append(ctx.el('div', { class: 'alpha-import-controls' },
         input(ctx, `観点 ${index + 1}`, criterion, (control) => {
           const next = control.value.trim();
-          if (previous) {
-            draft.regions.filter((region) => region.criterion === previous).forEach((region) => { region.criterion = next; });
+          if (previous && previous !== next) {
+            replaceTemplateCriterion(draft, previous, next);
+            if (basicTarget?.criterion === previous && next) {
+              basicTarget.criterion = next;
+              basicTarget.label = next + 'の得点';
+            }
           }
-          draft.criteria[index] = next;
+          configuredCriteria[index] = next;
           previous = next;
+          if (!next && basicTarget?.criterion && !configuredCriteria.includes(basicTarget.criterion)) {
+            basicTarget = null;
+            paint();
+            return;
+          }
           refreshCriteria();
         }, {}, 'change'),
         action(ctx, '削除', () => {
-          const removed = draft.criteria[index];
-          draft.criteria.splice(index, 1);
-          if (!draft.criteria.includes(removed)) {
-            draft.regions.filter((region) => region.criterion === removed).forEach((region) => { region.criterion = ''; });
+          const [removed] = configuredCriteria.splice(index, 1);
+          if (!configuredCriteria.includes(removed)) {
+            replaceTemplateCriterion(draft, removed, '');
+            if (basicTarget?.criterion === removed) basicTarget = null;
           }
           paint();
         })));
     });
-    criteria.append(action(ctx, '観点を追加', () => {
-      draft.criteria.push('');
+    criterionFields.append(action(ctx, '観点を追加', () => {
+      configuredCriteria.push('');
       paint();
     }));
+    criteria.append(criterionFields);
 
     const save = action(ctx, '原本を保存', async () => {
       if (busy) return;
       draft.name = draft.name.trim();
       draft.subject = draft.subject.trim();
       draft.grade = draft.grade.trim();
-      draft.criteria = [...new Set(draft.criteria.filter(Boolean))];
+      if (draft.criterionOptions) draft.criterionOptions = [...new Set(draft.criterionOptions.filter(Boolean))];
+      else draft.criteria = [...new Set(draft.criteria.filter(Boolean))];
+      syncTemplateCriterionList(draft);
       if (!draft.name || !draft.pages.length) {
         ctx.message('テスト名を入力し、原本PDFを登録してください。', true);
         return;
       }
-      const issue = criterionError(draft);
+      const issue = draft.criterionOptions ? '' : criterionError(draft);
       if (issue) {
         ctx.message(issue, true);
         return;
@@ -1012,6 +1237,7 @@ export function renderTemplate(ctx, id) {
     const title = heading(ctx, current ? '原本を編集' : '新しい原本');
     const navigation = ctx.el('div', { class: 'toolbar' }, action(ctx, '原本一覧に戻る', () => ctx.go('templates')), save);
     const registration = draft.pages.length ? redoRegistrationPanel(ctx, draft, activeTarget, pendingCounts, pendingSubcounts, {
+      refreshCriteria,
       editCounts() {
         pendingCounts = draft.pages.map((_, page) => redoProblems(draft).filter((problem) => problem.page === page).length);
         paint();
@@ -1022,17 +1248,22 @@ export function renderTemplate(ctx, id) {
       applySubcounts: applyRedoSubcounts,
       selectTarget(target) {
         activeTarget = target;
+        basicTarget = null;
         selectedId = '';
         if (target) pageIndex = redoTargetRect(draft, target)?.page ?? target.problem.page;
         paint();
         if (target) (ctx.sidebar ?? view).querySelector?.('.alpha-redo-target[aria-pressed="true"]')?.focus({ preventScroll: true });
       },
     }) : null;
-    const pagePanel = draft.pages.length ? templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, activeTarget, {
+    const pagePanel = draft.pages.length ? templatePagePanel(ctx, draft, pageIndex, selectedId, registrationSection, basicTarget, activeTarget, {
       repaint: paint,
+      refreshCriteria,
+      pageAdjustmentsOpen,
+      setPageAdjustmentsOpen(open) { pageAdjustmentsOpen = open; },
       setPage(index, changedStructure = false) {
         pageIndex = index;
         activeTarget = null;
+        basicTarget = null;
         selectedId = '';
         if (changedStructure) {
           pendingCounts = null;
@@ -1040,17 +1271,47 @@ export function renderTemplate(ctx, id) {
         }
         paint();
       },
-      setKind(kind) { drawingKind = kind; },
-      setRegion(regionId) { activeTarget = null; selectedId = regionId; paint(); },
+      setBasicTarget(target) {
+        basicTarget = target;
+        activeTarget = null;
+        selectedId = '';
+        paint();
+        registrationHost.querySelector?.('.alpha-basic-target[aria-pressed="true"]')?.focus({ preventScroll: true });
+      },
+      setRegion(regionId) { activeTarget = null; basicTarget = null; selectedId = regionId; paint(); },
     }) : null;
+    refreshBasicChoices = () => pagePanel?.refreshBasicTargets(basicTarget);
+
+    function accordion(key, label, ...contents) {
+      const expanded = registrationSection === key;
+      const triggerId = 'alpha-registration-' + key;
+      const panelId = triggerId + '-panel';
+      return ctx.el('section', { class: 'panel alpha-registration-section' },
+        ctx.el('h2', {}, ctx.el('button', {
+          type: 'button', id: triggerId, class: 'alpha-registration-trigger',
+          'aria-expanded': String(expanded), 'aria-controls': panelId, 'data-alpha-registration-section': key,
+          onclick: () => {
+            registrationSection = expanded ? null : key;
+            basicTarget = null;
+            activeTarget = null;
+            selectedId = '';
+            paint();
+            registrationHost.querySelector?.('#' + triggerId)?.focus({ preventScroll: true });
+          },
+        }, label)),
+        ctx.el('div', { id: panelId, class: 'stack alpha-registration-body', role: 'region',
+          'aria-labelledby': triggerId, 'data-alpha-registration-panel': key, hidden: !expanded }, ...contents));
+    }
+    const basic = accordion('basic', '基本登録', metadata, originalPanel, pagePanel?.basicControls, criteria);
+    const questions = accordion('questions', '問題登録', registration, pagePanel?.questionControls, teacherPanel);
+    const preview = pagePanel?.content ?? ctx.el('section', { class: 'panel' },
+      ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。'));
     if (ctx.sidebar) {
       ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation),
-        ...(pagePanel ? [registration, pagePanel.controls] : []), metadata, originalPanel, teacherPanel, criteria);
-      view.replaceChildren(title, pagePanel?.content ?? ctx.el('section', { class: 'panel' },
-        ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。')));
+        ...[pagePanel?.pageControls, basic, questions].filter(Boolean));
+      view.replaceChildren(title, preview);
     } else {
-      view.replaceChildren(title, navigation, metadata, originalPanel, teacherPanel, criteria,
-        ...(pagePanel ? [registration, pagePanel.content] : []));
+      view.replaceChildren(title, navigation, ...[pagePanel?.pageControls, basic, questions].filter(Boolean), preview);
     }
     for (const block of problemBlocks()) {
       block.scrollLeft = blockOffsets.get(block.getAttribute('data-alpha-redo-problem-id')) ?? 0;
@@ -1060,18 +1321,22 @@ export function renderTemplate(ctx, id) {
   paint();
 }
 
-function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, target, changes) {
+function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarget, target, changes) {
   const page = draft.pages[pageIndex];
+  const editable = section === 'questions' || Boolean(basicTarget);
   const { stage, layer } = pagePreview(ctx, page, `原本 ${pageIndex + 1}ページ目`,
-    'alpha-import-original-preview is-editable', undefined, 1800);
+    'alpha-import-original-preview' + (editable ? ' is-editable' : ''), undefined, 1800);
   const regions = draft.regions.filter((region) => region.page === pageIndex);
+  const visibleRegions = regions.filter((region) =>
+    section === 'basic' ? region.kind !== 'answer' : section === 'questions' && region.kind === 'answer');
+  const basicRegion = findBasicRegion(visibleRegions, basicTarget);
   const targetRect = target ? redoTargetRect(draft, target) : null;
-  const region = target?.kind === 'answer' ? targetRect : draft.regions.find(({ id }) => id === selectedId);
+  const region = target?.kind === 'answer' ? targetRect : basicRegion ?? visibleRegions.find(({ id }) => id === selectedId);
   const selectRegion = (id) => changes.setRegion(id);
   const model = region?.kind === 'answer' && draft.practiceModelPages?.length ? teacherModelPreview(ctx, draft, region) : null;
 
   const refreshBox = () => {
-    const highlights = [...regions];
+    const highlights = [...visibleRegions];
     let selected = region?.id;
     if (target && target.problem.page === pageIndex) {
       const { problem, subquestion } = target;
@@ -1086,19 +1351,27 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, targe
         if (target.kind === 'subquestion') selected = id;
       }
     }
-    drawEmphasis(ctx, layer, highlights, selected, target ? undefined : selectRegion);
+    drawEmphasis(ctx, layer, highlights, selected, target || basicTarget ? undefined : selectRegion);
     model?.refresh();
   };
   refreshBox();
 
-  let nextKind = drawingKind;
   const addRegion = (rectangle) => {
+    if (basicTarget) {
+      if (basicRegion) Object.assign(basicRegion, rectangle);
+      else draft.regions.push({
+        id: ctx.uid(), page: pageIndex, kind: basicTarget.kind, label: basicTarget.label, ...rectangle,
+        criterion: basicTarget.criterion ?? '', scope: '',
+      });
+      changes.repaint();
+      return;
+    }
     if (targetRect) {
       Object.assign(targetRect, rectangle);
       changes.repaint();
       return;
     }
-    const kind = target ? 'answer' : nextKind;
+    const kind = 'answer';
     const id = ctx.uid();
     const answers = draft.regions.filter((item) => item.kind === 'answer');
     const entry = {
@@ -1109,6 +1382,8 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, targe
       entry.label = redoDisplayLabel(target.problem) + ' ' + target.subquestion.label;
       entry.redoProblemId = target.problem.id;
       entry.redoSubquestionId = target.subquestion.id;
+      entry.points = redoPoints(target.subquestion);
+      entry.criterion = effectiveRedoCriterion(target.problem, target.subquestion);
       draft.regions.push(entry);
       changes.repaint();
     } else {
@@ -1116,13 +1391,16 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, targe
       changes.setRegion(id);
     }
   };
-  attachBoxDrawing(ctx, stage, layer, addRegion);
+  if (editable) attachBoxDrawing(ctx, stage, layer, addRegion);
   const addAtDefault = () => addRegion({ x: .1, y: .1, w: .25, h: .08 });
   const placed = target && redoTargetPlaced(draft, target, targetRect);
   const guide = guideRedoRegistration(ctx, draft, target, placed, addAtDefault, () => {
     for (const key of ['x', 'y', 'w', 'h']) delete targetRect[key];
     changes.repaint();
   });
+  const basicStatus = basicTarget && ctx.el('p', { role: 'status', 'data-alpha-basic-status': 'true' });
+  const basicGuide = basicTarget && ctx.el('div', { class: 'stack alpha-redo-registration-guide' }, basicStatus,
+    !basicRegion && ctx.el('div', { class: 'toolbar' }, action(ctx, '位置を入力して登録', addAtDefault)));
   const rotate = (degrees) => {
     rotateTemplatePage(draft, pageIndex, degrees);
     changes.repaint();
@@ -1138,9 +1416,9 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, targe
   previous.disabled = pageIndex === 0;
   next.disabled = pageIndex === draft.pages.length - 1;
 
-  const pageControls = ctx.el('div', { class: 'alpha-import-controls' },
-      select(ctx, '編集中のページ', draft.pages.map((_, index) => [index, `${index + 1} / ${draft.pages.length}`]),
-        pageIndex, (index) => changes.setPage(Number(index))),
+  const pageSelect = select(ctx, '編集中のページ', draft.pages.map((_, index) => [index, `${index + 1} / ${draft.pages.length}`]),
+    pageIndex, (index) => changes.setPage(Number(index)));
+  const pageAdjustments = ctx.el('div', { class: 'alpha-import-controls' },
       select(ctx, '用紙の向き', [['portrait', '縦'], ['landscape', '横']], orientation, (value) => {
         if (value !== orientation) rotate(90);
       }),
@@ -1153,35 +1431,42 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, drawingKind, targe
         changes.setPage(Math.max(0, Math.min(pageIndex, draft.pages.length - 1)), true);
       }, 'danger'));
   const paperSize = printSizeFields(ctx, page, changes.repaint);
-  const regionKind = select(ctx, '追加する範囲', regionKinds, nextKind, (kind) => {
-    nextKind = kind;
-    changes.setKind(kind);
-  });
-  const instructions = !target && ctx.el('p', { class: 'muted' }, '用紙上をドラッグして範囲を追加します。');
-  const regionEditor = region && editRegion(ctx, draft, region, changes.repaint, refreshBox);
-  const regionList = !target && ctx.el('div', { class: 'stack alpha-import-region-list' },
+  const instructions = section === 'questions' && !target
+    && ctx.el('p', { class: 'muted' }, '用紙上をドラッグして解答欄を追加できます。');
+  const regionEditor = region && editRegion(ctx, draft, region, changes.repaint, refreshBox, changes.refreshCriteria);
+  const regionList = !target && (visibleRegions.length || section === 'questions') && ctx.el('div', { class: 'stack alpha-import-region-list' },
     ctx.el('h3', {}, '登録した範囲'),
-    regions.length ? ctx.el('div', { class: 'alpha-import-region-choices' }, ...regions.map((item) =>
+    visibleRegions.length ? ctx.el('div', { class: 'alpha-import-region-choices' }, ...visibleRegions.map((item) =>
       action(ctx, `${regionLabel(item)} · ${regionKinds.find(([kind]) => kind === item.kind)?.[1] ?? '範囲'}`,
-        () => selectRegion(item.id), item.id === selectedId ? 'primary' : '')))
+        () => selectRegion(item.id), item.id === region?.id ? 'primary' : '')))
       : ctx.el('p', { class: 'muted' }, 'このページの範囲は未登録です。'),
-    action(ctx, '位置を入力して追加', addAtDefault),
+    section === 'questions' && action(ctx, '位置を入力して追加', addAtDefault),
     regionEditor);
   const cropFields = placed && target.kind !== 'answer' &&
     editRedoImageRect(ctx, targetRect, redoTargetName(draft, target), refreshBox);
   const targetEditor = target && regionEditor && ctx.el('div', { class: 'stack alpha-import-region-list' }, regionEditor);
-  if (ctx.sidebar) {
-    return {
-      controls: ctx.el('section', { class: 'panel stack alpha-import-side-controls' }, ctx.el('h2', {}, 'ページと範囲'),
-        pageControls, !target && regionKind, regionList, cropFields, targetEditor, paperSize),
-      content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, `原本 ${pageIndex + 1} / ${draft.pages.length} ページ`),
-        guide, model?.panel, instructions, stage),
-    };
+  const basicChoices = section === 'basic' ? ctx.el('div', { class: 'stack' }) : null;
+  function refreshBasicTargets(active) {
+    basicChoices?.replaceChildren(...basicPlacementControls(ctx, draft, visibleRegions, active, changes.setBasicTarget));
+    if (basicStatus && active) basicStatus.textContent = active.label + (basicRegion
+      ? 'を登録済みです。ドラッグして範囲を変更できます。' : 'をドラッグで指定してください。');
   }
-  return { content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, 'ページと範囲'),
-    pageControls, paperSize, guide, model?.panel, ctx.el('div', { class: 'alpha-import-editor' },
-      ctx.el('div', { class: 'stack' }, !target && regionKind, instructions, stage),
-      ctx.el('div', { class: 'stack' }, regionList, cropFields, targetEditor))) };
+  refreshBasicTargets(basicTarget);
+  return {
+    pageControls: ctx.el('section', { class: 'panel alpha-template-page-actions' }, pageSelect,
+      ctx.el('details', { class: 'alpha-registration-page-adjustments', open: changes.pageAdjustmentsOpen,
+        ontoggle: ({ target }) => { if (target.isConnected) changes.setPageAdjustmentsOpen(target.open); } },
+      ctx.el('summary', {}, 'ページの調整'), pageAdjustments, paperSize)),
+    basicControls: basicChoices && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
+      ctx.el('h2', {}, '読み取りと印字の位置'),
+      ctx.el('p', { class: 'muted' }, '記名欄は答案と名簿を照合するときに表示されます。'),
+      basicChoices, regionList),
+    questionControls: section === 'questions' && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
+      regionList, cropFields, targetEditor),
+    content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, `原本 ${pageIndex + 1} / ${draft.pages.length} ページ`),
+      guide, basicGuide, model?.panel, instructions, stage),
+    refreshBasicTargets,
+  };
 }
 function japaneseYear(date = new Date()) {
   return String(date.getFullYear() - (date.getMonth() < 3 ? 1 : 0));
