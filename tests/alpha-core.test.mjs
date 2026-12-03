@@ -84,6 +84,97 @@ test('backup preserves a shared original PDF once alongside rendered pages', asy
   assert.deepEqual(restoreBackup(file),state);
 });
 
+test('original sharing round-trips one portable original and teacher model without grading or roster data', async () => {
+  const { createTemplateShare, readTemplateShare, splitImages } = await import('../alpha-store.mjs');
+  const sourcePdf = { id: 'original-pdf', name: '原本.pdf', dataUrl: 'data:application/pdf;base64,JSVQREY=' };
+  const modelPdf = { id: 'model-pdf', name: 'お手本.pdf', dataUrl: 'data:application/pdf;base64,SGVsbG8=' };
+  const page = (id, dataUrl, pdf, rotation) => ({ id, dataUrl, sourcePdf: pdf, width: 1600, height: 1120,
+    mmWidth: 420, mmHeight: 297, rotation });
+  const pages = [
+    page('front', 'data:image/jpeg;base64,YQ==', sourcePdf, 90),
+    page('back', 'data:image/png;base64,Yg==', sourcePdf, 270),
+  ];
+  const practiceModelPages = [page('teacher-model', 'data:image/webp;base64,Yw==', modelPdf, 180)];
+  const bounds = { x: .12, y: .22, w: .28, h: .24 };
+  const regions = [
+    { id: 'answer', page: 1, kind: 'answer', label: '小問1', ...bounds, points: 5.5, answer: '青空',
+      criterion: '知識', practice: true, practiceText: '青空', practiceModelRegion: { page: 0, ...bounds },
+      redoProblemId: 'major', redoSubquestionId: 'minor' },
+    { id: 'paused', kind: 'answer', page: 0, ...bounds, practiceModelRegion: null },
+    { id: 'score', page: 1, kind: 'score', label: '得点範囲', ...bounds, scope: 0, criterion: '知識' },
+    { id: 'stats', page: 0, kind: 'stats', ...bounds, scope: 'all' },
+  ];
+  const redoProblems = [
+    { id: 'major', page: 0, label: '表の大問1', ...bounds, criterion: '知識',
+      subquestions: [{ id: 'minor', label: '小問1', ...bounds, points: 5.5 }, { id: 'empty', label: '小問2', points: 2 }] },
+    { id: 'draft', page: 1, label: '裏の大問2' },
+  ];
+  const template = { id: 'test', name: '架空の漢字テスト', subject: '国語', grade: '3', criteria: ['知識'],
+    criterionOptions: ['知識', '思考'], pages, practiceModelPages, regions, redoProblems };
+  const original = { ...template, classes: [{ name: 'PRIVATE-CLASS' }], sessions: [{ name: 'PRIVATE-ANSWERS' }],
+    pages: [{ ...pages[0], private: 'PRIVATE-SCAN', sourcePdf: { ...sourcePdf, private: 'PRIVATE-PDF' } }, pages[1]],
+    regions: [{ ...regions[0], notes: [{ text: 'PRIVATE-GRADE' }] }, ...regions.slice(1)] };
+  const exported = createTemplateShare(original);
+  const archive = JSON.parse(exported);
+  assert.equal(archive.kind, 'yutori-alpha-template');
+  assert.equal(archive.version, 1);
+  assert.deepEqual(archive.assets.map(([id]) => id).toSorted(), ['back', 'front', 'teacher-model']);
+  assert.doesNotMatch(exported, /sourcePdf|JSVQREY=|SGVsbG8=/);
+  assert.doesNotMatch(exported, /PRIVATE-/);
+
+  let nextId = 0;
+  const uid = () => 'new-' + ++nextId;
+  const first = readTemplateShare(exported, uid);
+  const second = readTemplateShare(exported, uid);
+  assert.notEqual(first.id, template.id);
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(first.regions, regions);
+  assert.deepEqual(first.redoProblems, redoProblems);
+  assert.deepEqual(first.criteria, template.criteria);
+  assert.deepEqual(first.criterionOptions, template.criterionOptions);
+  assert.deepEqual(first.pages.map(({ rotation, mmWidth, mmHeight }) => [rotation, mmWidth, mmHeight]), [[90, 420, 297], [270, 420, 297]]);
+  assert.deepEqual(first.pages.map(({ dataUrl }) => dataUrl), pages.map(({ dataUrl }) => dataUrl));
+  assert.equal(first.practiceModelPages[0].dataUrl, practiceModelPages[0].dataUrl);
+  assert.equal(first.practiceModelPages[0].sourcePdf, undefined);
+  assert.notEqual(first.practiceModelPages[0].id, practiceModelPages[0].id);
+  assert.notEqual(first.pages[0].id, pages[0].id);
+  assert.equal(first.pages[0].sourcePdf, undefined);
+  assert.equal(splitImages({ templates: [template, first, second] }).images.size, 11);
+});
+
+test('original sharing accepts a legacy source without a retained PDF and rejects broken or wrong files', async () => {
+  const { createBackup, createTemplateShare, readTemplateShare } = await import('../alpha-store.mjs');
+  const template = { id: 'legacy', name: '原本のみ',
+    pages: [{ id: 'one', width: 840, height: 1120, dataUrl: 'data:image/jpeg;base64,YQ==' }],
+    regions: [{ id: 'older-q', kind: 'answer', page: 0, x: 0, y: 0, w: .3, h: .3, practice: '旧語句' }] };
+  const shared = createTemplateShare(template);
+  assert.equal(readTemplateShare(shared).name, template.name);
+  assert.equal(readTemplateShare(shared).pages[0].sourcePdf, undefined);
+  assert.deepEqual(readTemplateShare(shared).criteria, []);
+  assert.equal(readTemplateShare(shared).regions[0].practice, '旧語句');
+  assert.throws(() => readTemplateShare('{'), /原本共有ファイル/);
+  assert.throws(() => readTemplateShare(createBackup({ templates: [template], classes: [], sessions: [] })), /原本共有ファイル/);
+  const broken = [
+    archive => { archive.version = 2; },
+    archive => { archive.assets = []; },
+    archive => { archive.assets.push(['unexpected', 'data:image/jpeg;base64,Yg==']); },
+    archive => { archive.assets.push(archive.assets[0]); },
+    archive => { archive.assets[0][1] = 'data:image/jpeg;base64,@bad'; },
+    archive => { archive.assets[0][1] = 'data:application/pdf;base64,YQ=='; },
+    archive => { archive.metadata.pages[0].width = -2; },
+    archive => { archive.metadata.pages[0].$image = 'other'; },
+    archive => { archive.metadata.regions = [{ id: 'elsewhere', kind: 'answer', page: 1, x: 0, y: 0, w: .3, h: .3 }]; },
+    archive => { archive.metadata.regions = [{ id: 'linked', kind: 'answer', page: 0, x: 0, y: 0, w: .3, h: .3,
+      redoProblemId: 'bad' }]; },
+  ];
+  for (const corrupt of broken) {
+    const archive = JSON.parse(shared);
+    corrupt(archive);
+    assert.throws(() => readTemplateShare(JSON.stringify(archive)), /原本共有ファイル/);
+  }
+  assert.throws(() => readTemplateShare(shared, () => 'one'), /原本共有ファイル/);
+});
+
 test('adjusting a scan carries annotations to the same handwriting', async () => {
   const reproject=await feature('../alpha-media.mjs','reprojectPoint');
   const source={width:1500,height:1000,mmWidth:297,mmHeight:210};

@@ -1,5 +1,5 @@
 import * as media from './alpha-media.mjs';
-import {openStore,createBackup,restoreBackup} from './alpha-store.mjs';
+import {openStore,createBackup,restoreBackup,createTemplateShare,readTemplateShare} from './alpha-store.mjs';
 import {parseRoster,groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
 import {renderTemplate,renderNewSession,renderAssignments} from './alpha-import.mjs';
 import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
@@ -11,7 +11,7 @@ const toast=document.getElementById('site-toast');
 let toastTimer;
 let store;
 let state;
-let pendingSessionRemoval;
+let pendingRecordChange;
 
 function el(tag,attrs={},...children) {
   const node=document.createElement(tag);
@@ -64,8 +64,35 @@ const allOptions=(values,display=value=>value,attributes={})=>optionsOf(
   [['','すべて'],...valuesOf(values).map(value=>[value,display(value)])],attributes);
 
 function renderTemplates({root,sidebar}) {
+  const fileInput=el('input',{type:'file',accept:'.yutori-original,application/json',hidden:true,'data-alpha-original-file':''});
+  const importOriginal=button('原本共有ファイルを取り込む',()=>fileInput.click(),{'data-alpha-import-original':''});
+  fileInput.addEventListener('change',async()=>{
+    const file=fileInput.files[0];
+    if (!file) return;
+    fileInput.value='';
+    importOriginal.disabled=true;
+    try {
+      const original=readTemplateShare(await file.text(),uid);
+      if (pendingRecordChange) await pendingRecordChange;
+      if (!root.isConnected) return;
+      const owner=state;
+      const templates=[...owner.templates,original];
+      pendingRecordChange=Promise.resolve().then(()=>store.save({...owner,templates})).then(()=>{
+        owner.templates=templates;
+        return true;
+      },error=>{
+        message('原本共有ファイルを保存できませんでした。'+(error.message || ''),true);
+        return false;
+      }).finally(()=>{pendingRecordChange=null;});
+      if (!await pendingRecordChange) return;
+      if (root.isConnected) go('templates');
+      message('「'+original.name+'」をテスト一覧に追加しました。');
+    } catch(error) {
+      message(error.message || '原本共有ファイルを読み込めませんでした。',true);
+    } finally { importOriginal.disabled=false; }
+  });
   root.append(heading('テスト一覧','未記入の原本PDFを登録し、解答欄と配点を設定します。',
-    button('＋ 原本PDFを登録',()=>go('template'),{class:'primary'})));
+    button('＋ 原本PDFを登録',()=>go('template'),{class:'primary'}),importOriginal),fileInput);
   const grade=allOptions(state.templates.map(test=>test.grade),gradeText,{id:'test-grade-filter'});
   const subject=allOptions(state.templates.map(test=>test.subject));
   const order=optionsOf([['recent','登録日の新しい順'],['grade','学年順'],['subject','教科順']]);
@@ -90,7 +117,10 @@ function renderTemplates({root,sidebar}) {
           .filter(Boolean).map(badge)),
         el('div',{class:'toolbar'},
           button('採点を始める',()=>go('newSession',{templateId:test.id}),{class:'primary',disabled:!questions.length}),
-          button('原本の設定',()=>go('template',{id:test.id}))));
+          button('原本の設定',()=>go('template',{id:test.id})),
+          button('原本共有ファイルを保存',()=>saveSharedOriginal(test),{
+            'data-alpha-share-original':test.id,'aria-label':'「'+test.name+'」の原本共有ファイルを保存',
+          })));
     });
     list.replaceChildren(el('div',{class:'grid template-grid'},cards));
   }
@@ -100,6 +130,16 @@ function renderTemplates({root,sidebar}) {
     button('条件をリセット',()=>{grade.value='';subject.value='';order.value='recent';refresh();})));
   root.append(list);
   refresh();
+}
+
+function saveSharedOriginal(template) {
+  try {
+    const safeName=template.name.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,90) || '原本';
+    download(createTemplateShare(template),'YUTORIα_'+safeName+'.yutori-original','application/json');
+    message('原本共有ファイルを保存しました。');
+  } catch(error) {
+    message(error.message || '原本共有ファイルを保存できませんでした。',true);
+  }
 }
 
 function sessionFilters(sidebar, root, entries, {withStatus=false}={}) {
@@ -139,11 +179,11 @@ function sessionCreation(createdAt) {
 }
 
 function saveCurrentState() {
-  return pendingSessionRemoval ? pendingSessionRemoval.then(()=>store.save(state)) : store.save(state);
+  return pendingRecordChange ? pendingRecordChange.then(()=>store.save(state)) : store.save(state);
 }
 
 function removeSession(session, created, onRemoved) {
-  if (pendingSessionRemoval || !state.sessions.some(({id})=>id===session.id)) return;
+  if (pendingRecordChange || !state.sessions.some(({id})=>id===session.id)) return;
   const prompt=[
     '「'+session.name+'」の採点記録を削除しますか？',
     created && '作成日時 '+created.label,
@@ -156,17 +196,17 @@ function removeSession(session, created, onRemoved) {
     for (const control of workspace.querySelectorAll('button[data-alpha-delete-session]')) control.disabled=disabled;
   };
   setButtonsDisabled(true);
-  pendingSessionRemoval=Promise.resolve().then(()=>store.save({...owner,sessions:withoutSession(owner.sessions)}))
+  pendingRecordChange=Promise.resolve().then(()=>store.save({...owner,sessions:withoutSession(owner.sessions)}))
     .then(()=>{
       owner.sessions=withoutSession(owner.sessions);
       onRemoved();
       message('採点記録を削除しました。');
     }, error=>message('採点記録を削除できませんでした。'+(error.message || ''),true))
     .finally(()=>{
-      pendingSessionRemoval=null;
+      pendingRecordChange=null;
       setButtonsDisabled(false);
     });
-  return pendingSessionRemoval;
+  return pendingRecordChange;
 }
 
 function renderGradingHome({root,sidebar}) {
@@ -182,7 +222,7 @@ function renderGradingHome({root,sidebar}) {
       refreshFilters();
       if (!entries.length) root.append(noAssessments());
     }),{class:'danger','data-alpha-delete-session':session.id,'aria-label':'「'+session.name+'」の採点記録を削除',
-      disabled:Boolean(pendingSessionRemoval)});
+      disabled:Boolean(pendingRecordChange)});
     const card=el('section',{class:'panel stack','data-alpha-grade-session':session.id},
       el('div',{class:'toolbar'},el('h2',{},session.name),badge(session.finished?'採点済み':'採点中'),
         session.year?badge(session.year+'年度'):null,
@@ -446,8 +486,8 @@ function makeWorkspace(view) {
 }
 
 function go(view,args={}) {
-  if (pendingSessionRemoval) {
-    void pendingSessionRemoval.then(()=>{
+  if (pendingRecordChange) {
+    void pendingRecordChange.then(()=>{
       if (!args.sessionId || state.sessions.some(({id})=>id===args.sessionId)) go(view,args);
     });
     return;

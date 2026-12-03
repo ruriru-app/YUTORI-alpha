@@ -180,6 +180,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.equal(await evaluate("document.querySelector('#alpha-roster-grade + .roster-grade-suffix')?.textContent"),'年');
     await clickIcon('ホーム');
     await waitText('漢字まとめ');
+    assert.equal(await evaluate("document.querySelector('.workspace-main input[type=file]')?.accept.includes('.yutori-original')"),true);
     assert.equal(await evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"),'#8bb7e8');
     if (process.env.YUTORI_ALPHA_SCREENSHOT) {
       const shot=await cdp.call('Page.captureScreenshot',{format:'png'});
@@ -191,6 +192,12 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     const backup=JSON.parse(await evaluate("capture.find(blob=>blob.type==='application/json').text()"));
     assert.equal(backup.kind,'yutori-alpha-backup');
     assert.equal(backup.metadata.templates[0].name,'漢字まとめ');
+    await evaluate("[...document.querySelectorAll('.template-card')].find(card=>card.querySelector('h2')?.textContent==='漢字まとめ').querySelector('[data-alpha-share-original]').click()");
+    await until(()=>evaluate("capture.filter(blob=>blob.type==='application/json').length===2"),'original-only share download');
+    const originalShare=JSON.parse(await evaluate("capture.filter(blob=>blob.type==='application/json')[1].text()"));
+    assert.equal(originalShare.kind,'yutori-alpha-template');
+    assert.equal(originalShare.metadata.name,'漢字まとめ');
+    assert.deepEqual(originalShare.assets.map(([id])=>id).toSorted(),['original1','original2']);
     await click('採点');
     await click('採点を開く');
     assert.equal(await evaluate("Boolean(document.querySelector('.workspace-main .grade-tabs [aria-selected=true]') && document.querySelector('.workspace-main .grade-initial-points input') && document.querySelector('.workspace-main .grade-column-setting select') && document.querySelector('.workspace-main .grade-grid'))"),true);
