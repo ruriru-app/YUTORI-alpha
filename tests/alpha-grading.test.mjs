@@ -141,6 +141,11 @@ test("answer paper follows the question at 300% and edits anchored text before s
   const input = { written: { points: 0, notes: [legacy] } };
   const source = { ...template, regions: [{ ...written, x: .69, y: .72, w: .18, h: .12 }, choice, vocabulary] };
   const { root, row, byClass } = gradeView(renderGrade, { grades: input, source });
+
+  const cardComment = byClass("grade-card-comments", "button");
+  assert.ok(cardComment);
+  assert.equal(cardComment.hidden, false);
+  assert.equal(cardComment.textContent, "以前の注釈");
   await byClass("grade-card-zoom", "button").fire("click");
   const dialog = byClass("grade-dialog");
   const attr = (key, value) => dialog.find(node => Object.hasOwn(node.attrs, key)
@@ -235,6 +240,7 @@ test("answer paper follows the question at 300% and edits anchored text before s
   await form.fire("submit");
   assert.equal(form.hidden, true);
   assert.deepEqual(row.grades.written.notes[2], { kind: "text", x: .7, y: 170 / 300, text: "一行目\n二行目", size: "large", box: true });
+  assert.match(cardComment.textContent, /以前の注釈.*一行目\s+二行目/su);
   assert.equal(viewMode.attrs["aria-pressed"], "true");
   assert.equal(canvas.style.touchAction, "auto");
 
@@ -824,4 +830,12 @@ test("grading maximum holds the partial scores of temporarily unassigned papers"
   await maximum.fire("keydown", { key: "Enter" });
   assert.equal(correct.points, 8);
   assert.equal(partial.points, 3.25);
+});
+test("crop annotations use the same clipped frame as the rotated answer image", async () => {
+  const { cropPageBounds } = await import("../alpha-media.mjs");
+  assert.deepEqual(
+    cropPageBounds({ width: 1200, height: 800, rotation: 90, shiftX: .04, angle: -2 },
+      { x: .75, y: .25, w: .4, h: .5 }, { width: 100, height: 300 }),
+    { x: -300, y: -150, width: 400, height: 600 },
+  );
 });

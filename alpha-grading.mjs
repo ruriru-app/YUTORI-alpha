@@ -1,4 +1,5 @@
 import { drawAnswerAnnotation } from "./alpha-annotations.mjs";
+import { cropPageBounds } from "./alpha-media.mjs";
 import { loadPaletteSettings, loadPalettePosition, savePalettePosition } from "./alpha-palette-settings.mjs";
 
 const gradeColumnLimit = 14;
@@ -813,6 +814,10 @@ export function renderGrade(ctx, sessionId, classId) {
         else openPaper();
       }
       const crop = makeButton(el, "答案を読み込み中…", usePalette, { class: "grade-crop" });
+      const comments = makeButton(el, "", openPaper, { class: "grade-card-comments", hidden: true });
+      let baseCrop;
+      let inkedCrop;
+      let lines = [];
       card.addEventListener("click", event => {
         if (!event.target.closest?.("button, input, select, textarea, a")) usePalette();
       });
@@ -868,7 +873,7 @@ export function renderGrade(ctx, sessionId, classId) {
         applyMark(mark);
       });
 
-      card.append(student, crop);
+      card.append(student, crop, comments);
       markViews.push(showMark);
       nameViews.push(() => {
         refreshName();
@@ -877,12 +882,46 @@ export function renderGrade(ctx, sessionId, classId) {
         showMark();
       });
       showMark();
+      refreshAnnotations();
       void media.crop(page, question, { maxEdge: 700 }).then(canvas => {
-        if (crop.isConnected) crop.replaceChildren(canvas);
+        if (!crop.isConnected) return;
+        baseCrop = canvas;
+        paintCrop();
       }).catch(() => {
         crop.textContent = "切り出しを表示できません";
       });
       return card;
+
+      function paintCrop() {
+        if (!baseCrop) return;
+        if (!lines.length) {
+          crop.replaceChildren(baseCrop);
+          inkedCrop = undefined;
+          return;
+        }
+
+        if (!inkedCrop) {
+          inkedCrop = el("canvas", {});
+          inkedCrop.width = baseCrop.width;
+          inkedCrop.height = baseCrop.height;
+          crop.replaceChildren(inkedCrop);
+        }
+        const drawing = inkedCrop.getContext("2d");
+        const bounds = cropPageBounds(page, question, inkedCrop);
+        drawing.drawImage(baseCrop, 0, 0);
+        for (const line of lines) drawAnswerAnnotation(drawing, line, bounds);
+      }
+
+      function refreshAnnotations() {
+        const notes = row.grades?.[question.id]?.notes ?? [];
+        lines = notes.filter(note => note?.kind === "line");
+        const text = notes.filter(note => note?.kind === "text")
+          .map(note => String(note.text ?? "").trim()).filter(Boolean);
+        comments.textContent = text.join(" ／ ");
+        comments.title = text.join("\n\n");
+        comments.hidden = !text.length;
+        paintCrop();
+      }
 
       function labelCrop() {
         let action = "の答案全体を開く";
@@ -913,7 +952,9 @@ export function renderGrade(ctx, sessionId, classId) {
         partialPoints.max = String(max);
         if (!pointsEditing || !partialPoints.value) partialPoints.value = points ?? defaultPoints();
         annotation.title = noteCount ? `答案全体・注釈（${noteCount}件）` : "答案全体・注釈";
+        annotation.dataset.hasNotes = String(noteCount > 0);
         annotation.disabled = paletteBusy;
+        comments.disabled = paletteBusy;
       }
 
       function applyMark(mark, points = row.grades?.[question.id]?.mark === "partial" ? row.grades[question.id].points : defaultPoints()) {
@@ -930,6 +971,7 @@ export function renderGrade(ctx, sessionId, classId) {
         if (paletteBusy) return;
         openAnswerPaper(ctx, screen, session.template, row, accessibleName, question, () => {
           showMark();
+          refreshAnnotations();
           void store();
         });
       }

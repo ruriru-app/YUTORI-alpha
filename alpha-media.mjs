@@ -105,12 +105,24 @@ export async function canvas(page, {width,height,maxEdge=2700} = {}) {
   return drawFrame(page,{left:0,top:0,width:size.width,height:size.height},createCanvas(outputWidth,outputHeight));
 }
 
-export async function crop(page, rect, {maxEdge=900} = {}) {
-  const size=pageSize(page);
+function cropFrame(size, rect) {
   const left=Math.max(0,Math.min(size.width-1,size.width*rect.x));
   const top=Math.max(0,Math.min(size.height-1,size.height*rect.y));
   const width=Math.max(1,Math.min(size.width-left,size.width*rect.w));
   const height=Math.max(1,Math.min(size.height-top,size.height*rect.h));
-  const scale=Math.min(1,maxEdge/Math.max(width,height));
-  return drawFrame(page,{left,top,width,height},createCanvas(width*scale,height*scale));
+  return {left,top,width,height};
+}
+
+export function cropPageBounds(page, rect, target) {
+  const size=pageSize(page);
+  const frame=cropFrame(size,rect);
+  const scaleX=target.width/frame.width;
+  const scaleY=target.height/frame.height;
+  return {x:-frame.left*scaleX,y:-frame.top*scaleY,width:size.width*scaleX,height:size.height*scaleY};
+}
+
+export async function crop(page, rect, {maxEdge=900} = {}) {
+  const frame=cropFrame(pageSize(page),rect);
+  const scale=Math.min(1,maxEdge/Math.max(frame.width,frame.height));
+  return drawFrame(page,frame,createCanvas(frame.width*scale,frame.height*scale));
 }

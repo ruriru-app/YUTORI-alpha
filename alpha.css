@@ -282,6 +282,13 @@ input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearan
 .grade-rubric-settings input:focus,input.grade-card-points:focus {border-color:var(--accent-dark);outline:2px solid var(--accent-dark);outline-offset:1px}
 .grade-crop {display:grid;place-items:center;width:100%;min-height:2.65rem;background:#fff;padding:.16rem;overflow:hidden;border-radius:6px}
 .grade-crop canvas {display:block;width:auto;height:auto;max-height:clamp(6.75rem,18vh,11rem);object-fit:contain}
+.grade-card-zoom[data-has-notes="true"] {border-color:#d8a5a4;background:#fff5f5}
+.grade-card-zoom[data-has-notes="true"] .grade-card-zoom-icon {color:var(--red)}
+button.grade-card-comments {
+  display:block;min-width:0;min-height:1.6rem;padding:.25rem .4rem;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start;
+  border-color:#eaccca;border-radius:6px;background:#fff5f5;color:var(--red);font-size:.8rem;
+}
 .grade-points {font-variant-numeric:tabular-nums}
 .grade-dialog {
   width:min(68rem,calc(100% - 2rem));height:min(64rem,calc(100dvh - 2rem));
