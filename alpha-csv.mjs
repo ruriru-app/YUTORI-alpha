@@ -7,25 +7,7 @@ import {questionRegions,studentResult} from './alpha-grading.mjs';
 const collator=new Intl.Collator('ja',{numeric:true});
 const stateLabels={absent:'欠席',missing:'答案なし',ungraded:'未採点',partial:'採点途中'};
 
-export function parseRoster(raw) {
-  const seen=new Set();
-  const entries=[];
-  for (const [index,line] of String(raw).replace(/^\uFEFF/,'').split(/\r?\n/).entries()) {
-    if (!line.trim()) continue;
-    const match=/^\s*"?([^"\t,]+)"?\s*[\t,](.*)$/u.exec(line);
-    const rawNo=match?.[1]?.trim().normalize('NFKC') || '';
-    if (['番号','出席番号','No','No.'].includes(rawNo) && !entries.length) continue;
-    const name=match?.[2]?.trim().replace(/^"|"$/g,'').replaceAll('""','"') || '';
-    if (!/^\d+$/.test(rawNo) || !Number.isSafeInteger(Number(rawNo)) || Number(rawNo)<1 || !name) {
-      throw new Error('名簿の'+(index+1)+'行目を「出席番号、氏名」の順に入力してください。');
-    }
-    const no=String(Number(rawNo));
-    if (seen.has(no)) throw new Error('出席番号 '+no+' が重複しています。');
-    seen.add(no);
-    entries.push({no,name});
-  }
-  return entries.sort((a,b) => collator.compare(a.no,b.no));
-}
+export { parseRoster } from './alpha-roster.mjs';
 
 export function groupScope(session,group) {
   return {school:String(group.school || '学校未設定'),grade:String(group.grade || session.grade || '学年未設定'),

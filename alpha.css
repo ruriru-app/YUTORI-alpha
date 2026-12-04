@@ -145,7 +145,15 @@ legend {font-weight:650}
 .grade-actions,.grade-controls,.grade-facts,.grade-student {display:flex;gap:.55rem;flex-wrap:wrap;align-items:center}
 .grade-question {display:flex;justify-content:space-between;gap:.8rem;flex-wrap:wrap}
 .grade-screen {gap:.62rem}
-.grade-screen > .grade-session-info {
+.grade-sticky {
+  position:sticky;top:var(--grade-page-header,0px);z-index:8;
+  display:grid;grid-template-columns:minmax(0,1fr);gap:.44rem;min-width:0;
+  padding-block-end:.36rem;background:#f8fbff;
+}
+.grade-screen :where(.grade-card,.grade-card button,.grade-card input) {
+  scroll-margin-block-start:calc(var(--grade-page-header,0px) + var(--grade-sticky-height,0px) + .25rem);
+}
+.grade-sticky > .grade-session-info {
   display:flex;
   align-items:baseline;
   gap:.85rem;
@@ -212,9 +220,9 @@ button.grade-tab[data-complete="true"]:not([aria-selected="true"]) {border-color
   pointer-events:none;
 }
 .grade-rubric-settings {display:flex;align-items:center;gap:.6rem;min-width:0}
-.grade-full-points,.grade-initial-points,.grade-column-setting {display:inline-flex;align-items:center;gap:.28rem;font-size:.85rem;white-space:nowrap}
+.grade-full-points,.grade-initial-points,.grade-column-setting,.grade-name-setting {display:inline-flex;align-items:center;gap:.28rem;font-size:.85rem;white-space:nowrap}
 .grade-rubric-settings input {width:3.75rem;min-height:2.1rem;padding:.25rem .33rem;appearance:textfield;font-variant-numeric:tabular-nums}
-.grade-column-setting select {min-height:2.1rem;padding:.24rem .32rem}
+.grade-column-setting select,.grade-name-setting select {min-height:2.1rem;padding:.24rem .32rem}
 
 .grade-card[data-mark="ok"] {background:#fce8e8;border-color:#f4a6a6;--grade-mark-color:#9b3e45}
 .grade-card[data-mark="ng"] {background:#e8f0fc;border-color:#a4c2f4;--grade-mark-color:#315b96}
@@ -223,12 +231,10 @@ button.grade-tab[data-complete="true"]:not([aria-selected="true"]) {border-color
 .grade-card[data-state="absent"],.grade-card[data-state="unavailable"] {border-style:dashed;background:#f6f8fb;color:var(--muted)}
 .grade-card-head {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.28rem;min-width:0;min-height:1.7rem}
 .grade-card-head > strong {
-  display:-webkit-box;
-  -webkit-box-orient:vertical;
-  -webkit-line-clamp:2;
   min-width:0;
   overflow:hidden;
-  overflow-wrap:anywhere;
+  text-overflow:ellipsis;
+  white-space:nowrap;
   font-size:.9rem;
   line-height:1.28;
 }
@@ -352,7 +358,7 @@ input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearan
 @media (pointer:coarse) {
   .grade-tab {min-height:2.6rem}
   .grade-card-zoom {width:2.25rem;min-height:2.25rem}
-  .grade-rubric-settings input,.grade-column-setting select,button.grade-question-reset {min-height:2.5rem}
+  .grade-rubric-settings input,.grade-column-setting select,.grade-name-setting select,button.grade-question-reset {min-height:2.5rem}
   button.grade-card-points,input.grade-card-points[type="number"] {min-height:2.25rem}
 }
 
@@ -418,7 +424,13 @@ input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearan
 .alpha-grade-palette {
   --palette-width: 300px;
   --palette-height: 76px;
-  --palette-default-top: calc(var(--palette-header, 72px) + 12px);
+  --palette-default-top: max(
+    calc(var(--palette-header, 72px) + 12px),
+    min(
+      calc(var(--palette-header, 72px) + var(--grade-sticky-height, 0px) + 12px),
+      calc(100dvh - var(--palette-height-measured, var(--palette-height)) - 12px)
+    )
+  );
   --palette-floor: calc(var(--palette-header, 72px) + 25px);
   position: fixed;
   top: var(--palette-default-top);

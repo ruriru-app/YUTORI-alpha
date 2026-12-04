@@ -287,7 +287,7 @@ test("the drag bounds leave the palette below the header and inside the viewport
   assert.deepEqual(boundPalettePosition({ left: 900, top: 697 }, { width: 280, height: 112 }, viewport),
     { left: 712, top: 580 });
 });
-function gradeView(renderGrade, { grades = {}, save = async () => {}, active, additionalRows = [], source = template, partial = {}, message = () => {}, cohorts = [], selection = "class", go = () => {} } = {}) {
+function gradeView(renderGrade, { grades = {}, save = async () => {}, active, nameKana, additionalRows = [], source = template, partial = {}, message = () => {}, cohorts = [], selection = "class", go = () => {} } = {}) {
   const ownerDocument = { defaultView: { innerWidth: 1200, innerHeight: 800 }, querySelector: () => null };
   class GradeNode {
     constructor(tag, attrs = {}, children = []) {
@@ -326,7 +326,7 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, ad
     }
   }
   const el = (tag, attrs, ...children) => new GradeNode(tag, attrs, children);
-  const row = { ...structuredClone(submitted), grades, no: 1, name: "架空児童" };
+  const row = { ...structuredClone(submitted), grades, no: 1, name: "架空児童", nameKana };
   const session = { id: "session", name: "架空テスト", template: structuredClone(source), partial, currentQuestions: { class: active },
     cohorts: [{ classId: "class", name: "1組", rows: [row, ...additionalRows] }, ...cohorts] };
   const root = el("main", {});
@@ -457,6 +457,42 @@ test("manual grading columns match 1–14, persist across questions, and update 
   assert.equal(Object.hasOwn(session, "gradingColumns"), false);
   assert.equal(tab(2).attrs["aria-selected"], "true");
 });
+test("grading switches between the roster name and its reading without rebuilding the answer cards", async t => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const values = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+
+  const { byClass, byLabel, render } = gradeView(renderGrade, {
+    nameKana: "かくう じどう",
+    additionalRows: [{ ...structuredClone(submitted), no: 2, name: "読みのない児童" }],
+  });
+  const choice = byLabel("氏名の表示");
+  assert.equal(choice.value, "name");
+  const card = byClass("grade-card");
+  const zoom = byLabel("1番 架空児童の答案全体を開く");
+  assert.ok(zoom);
+  assert.ok(byLabel("2番 読みのない児童の答案全体を開く"));
+
+  choice.value = "kana";
+  await choice.fire("change");
+  assert.equal(byClass("grade-card"), card);
+  assert.equal(card.find(node => node.tag === "strong").textContent, "1番 かくう じどう");
+  assert.equal(byLabel("1番 かくう じどうの答案全体を開く"), zoom);
+  assert.ok(byLabel("2番 読みのない児童の答案全体を開く"));
+
+  render("class");
+  assert.equal(byLabel("氏名の表示").value, "kana");
+  assert.ok(byLabel("1番 かくう じどうの答案全体を開く"));
+});
+
 test("question tabs show completed grading and update through mark, bulk undo and missing answers", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
   const absent = { no: 2, name: "架空児童2", absent: true, confirmed: false, pages: [null, null] };
@@ -571,24 +607,28 @@ test("combined palette, reset and completion only cover the selected classes", a
   assert.equal(undo.disabled, true);
 });
 
-test("grading info and question controls are grouped in the requested order", async () => {
+test("the sticky grading header groups session info and question controls without wrapping the answers", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
-  const { byClass, byLabel } = gradeView(renderGrade);
-  const screen = byClass("grade-screen");
+  const { root, byClass, byLabel } = gradeView(renderGrade);
+  const sticky = byClass("grade-sticky");
   const info = byClass("grade-session-info");
-  assert.equal(screen.children[0], info);
+  assert.ok(sticky);
+  assert.equal(sticky.children[0], info);
+  assert.equal(sticky.find(node => node.attrs.id === "alpha-grade-answers"), null);
+  assert.ok(root.find(node => node.attrs.id === "alpha-grade-answers"));
   assert.deepEqual(info.children.map(child => child.tag), ["h1", "p"]);
   assert.equal(info.children[0].children[0], "架空テスト · 1組");
   assert.match(info.children[1].textContent, /採点済み 0.*未採点 1/);
 
   const toolbar = byClass("grade-question-toolbar");
   const settings = byClass("grade-question-settings");
+  assert.deepEqual(sticky.children, [info, toolbar]);
   assert.deepEqual(toolbar.children, [settings, byClass("grade-tabs")]);
-  assert.deepEqual(settings.children, [byClass("grade-rubric-settings"), byClass("grade-column-setting"), byClass("grade-question-reset")]);
+  assert.deepEqual(settings.children, [byClass("grade-rubric-settings"), byClass("grade-column-setting"), byClass("grade-name-setting"), byClass("grade-question-reset")]);
   assert.deepEqual(settings.children[0].children.map(label => label.children[0]), ["〇配点", "△配点"]);
   assert.equal(byLabel("横方向の答案数"), settings.children[1].children[1]);
-  assert.equal(settings.children[2].children[0], "この問題の採点をリセット");
-  assert.equal(settings.children[2].disabled, true);
+  assert.equal(settings.children[3].children[0], "この問題の採点をリセット");
+  assert.equal(settings.children[3].disabled, true);
 });
 
 test("focus scrolls the active grading control fully into the settings strip", async () => {

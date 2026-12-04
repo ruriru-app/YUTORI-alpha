@@ -46,6 +46,7 @@ export function createCohort(schoolClass, papers, pageCount) {
     pageCount,
     rows: students.map((student, index) => ({
       studentId: student.id, no: student.no, name: student.name, absent: false,
+      ...(typeof student.nameKana === 'string' ? { nameKana: student.nameKana } : {}),
       confirmed: false, pages: papers[index] ?? emptyPaper(pageCount), grades: {},
     })),
     unassigned: papers.slice(students.length),

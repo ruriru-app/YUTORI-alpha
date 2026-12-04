@@ -1,4 +1,5 @@
 import { validPageRect } from './alpha-import.mjs';
+import { normalizeRosterState } from './alpha-roster.mjs';
 
 const DB_NAME = 'yutori-alpha-local-v1';
 const BACKUP_TYPE = 'yutori-alpha-backup';
@@ -65,7 +66,7 @@ export async function openStore() {
   let revision=metadata?.revision || 0;
   let writes=Promise.resolve();
   return {
-    state:metadata?joinImages(metadata.data || metadata,known):EMPTY(),
+    state:metadata?normalizeRosterState(joinImages(metadata.data || metadata,known)):EMPTY(),
     save(state) {
       const next=splitImages(state);
       const pending=writes.catch(() => {}).then(async () => {
@@ -121,7 +122,7 @@ export function restoreBackup(text) {
     throw new Error('YUTORIαのバックアップを選んでください。');
   }
   splitImages(state);
-  return state;
+  return normalizeRosterState(state);
 }
 
 const shareFormatError = 'YUTORIαの原本共有ファイルを選んでください。';

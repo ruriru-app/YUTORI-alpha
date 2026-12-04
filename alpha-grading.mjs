@@ -2,6 +2,7 @@ import { drawAnswerAnnotation } from "./alpha-annotations.mjs";
 import { loadPaletteSettings, loadPalettePosition, savePalettePosition } from "./alpha-palette-settings.mjs";
 
 const gradeColumnLimit = 14;
+const gradingNamePreference = "yutori-alpha-grading-name-v1";
 
 function gradingColumns(value) {
   return Number.isInteger(value) && value >= 1 && value <= gradeColumnLimit ? value : null;
@@ -131,8 +132,9 @@ function bindPointCommit(input, commit) {
   });
 }
 
-function rosterName(row) {
-  return `${row.no}番 ${row.name}`;
+function rosterName(row, style) {
+  const name = style === "kana" ? row.nameKana || row.name : row.name;
+  return `${row.no}番 ${name}`;
 }
 
 export function paletteStroke(grade, pen) {
@@ -318,6 +320,11 @@ export function renderGrade(ctx, sessionId, classId) {
   let lastBulk = null;
   let markViews = [];
   let cropLabels = [];
+  let nameViews = [];
+  let nameStyle = "name";
+  try {
+    if (globalThis.localStorage?.getItem(gradingNamePreference) === "kana") nameStyle = "kana";
+  } catch { /* The name setting is also available without browser storage. */ }
   let refreshQuestionTools = () => {};
   let currentCards = [];
   const screen = el("section", { class: "grade-screen", "aria-label": "設問別採点" });
@@ -369,13 +376,25 @@ export function renderGrade(ctx, sessionId, classId) {
     void store();
   });
   const columnsSetting = el("label", { class: "grade-column-setting" }, "横方向の答案数", columnSelect);
+  const nameSelect = el("select", { "aria-label": "氏名の表示" },
+    el("option", { value: "name" }, "漢字"),
+    el("option", { value: "kana" }, "ひらがな"));
+  nameSelect.value = nameStyle;
+  nameSelect.addEventListener("change", () => {
+    nameStyle = nameSelect.value;
+    for (const refreshName of nameViews) refreshName();
+    try { globalThis.localStorage?.setItem(gradingNamePreference, nameStyle); }
+    catch { /* Keep the selection for this grading screen. */ }
+  });
+  const nameSetting = el("label", { class: "grade-name-setting" }, "氏名の表示", nameSelect);
   const reset = makeButton(el, "この問題の採点をリセット", resetQuestion, {
     class: "danger grade-question-reset", "data-alpha-reset-question": "",
   });
   const answerPanel = el("div", { id: "alpha-grade-answers", role: "tabpanel" });
   const keyboardTools = questionTools ?? el("div", { class: "grade-layout" });
+  let questionToolbar = null;
   if (questions.length) {
-    const settings = el("div", { class: "grade-question-settings" }, rubricSettings, columnsSetting, reset);
+    const settings = el("div", { class: "grade-question-settings" }, rubricSettings, columnsSetting, nameSetting, reset);
     settings.addEventListener("focusin", ({ target }) => {
       const doc = settings.ownerDocument;
       if (doc?.defaultView?.requestAnimationFrame) {
@@ -384,8 +403,7 @@ export function renderGrade(ctx, sessionId, classId) {
         });
       } else revealHorizontally(settings, target);
     });
-    editor.append(el("section", { class: "panel grade-question-toolbar" }, settings, tabs), answerPanel);
-    if (!questionTools) editor.append(keyboardTools);
+    questionToolbar = el("section", { class: "panel grade-question-toolbar" }, settings, tabs);
   }
   const finish = makeButton(el, "全クラスの採点を完了", finishSession, { class: "primary" });
   const navigation = el("div", { class: "grade-actions" },
@@ -401,19 +419,36 @@ export function renderGrade(ctx, sessionId, classId) {
     if (questionTools) sidebar.append(questionTools);
     if (tools) sidebar.append(el("section", { class: "panel", "aria-label": "採点パレットの補助操作" }, tools.extra));
   }
-  screen.append(header);
-  if (!sidebar) screen.append(el("section", { class: "panel grade-layout" }, navigation, completion, tools?.extra));
+  const sticky = el("div", { class: "grade-sticky" }, header, questionToolbar);
+  editor.append(sticky);
+  if (!sidebar) editor.append(el("section", { class: "panel grade-layout" }, navigation, completion, tools?.extra));
+  if (questions.length) {
+    editor.append(answerPanel);
+    if (!questionTools) editor.append(keyboardTools);
+  }
   screen.append(editor);
   if (tools) screen.append(tools.palette);
   root.replaceChildren(screen);
   if (tools) attachPaletteDrag(tools.palette, tools.handle);
-  const browser = tabs.ownerDocument?.defaultView;
+  const browser = screen.ownerDocument?.defaultView;
+  const pageHeader = screen.ownerDocument?.querySelector(".topbar");
+  const measureSticky = () => {
+    screen.style.setProperty("--grade-page-header", (pageHeader?.getBoundingClientRect().height ?? 0) + "px");
+    screen.style.setProperty("--grade-sticky-height", sticky.getBoundingClientRect().height + "px");
+  };
+  measureSticky();
   if (tabButtons.length && browser?.ResizeObserver) {
-    const tabResize = new browser.ResizeObserver(() => {
-      if (tabs.isConnected) revealActiveTab(false);
-      else tabResize.disconnect();
+    const headerResize = new browser.ResizeObserver(() => {
+      if (!screen.isConnected) {
+        headerResize.disconnect();
+        return;
+      }
+      measureSticky();
+      revealActiveTab(false);
     });
-    tabResize.observe(tabs);
+    if (pageHeader) headerResize.observe(pageHeader);
+    headerResize.observe(sticky);
+    headerResize.observe(tabs);
   }
   updateProgress();
 
@@ -697,6 +732,7 @@ export function renderGrade(ctx, sessionId, classId) {
 
     markViews = [];
     cropLabels = [];
+    nameViews = [];
     const pageIndex = questionPage(question);
     const focusableCards = [];
     currentCards = cohorts.map((cohort, position) => {
@@ -718,10 +754,19 @@ export function renderGrade(ctx, sessionId, classId) {
     if (rows.length) {
       const shortcuts = el("p", { class: "muted" }, "選択した答案を 1 ○・2 ×・3 △・0 未採点で採点し、↑↓で児童を移動できます。");
       keyboardTools.replaceChildren(el("div", { class: "grade-actions" }, shortcuts,
-        makeButton(el, "答案をキーボードで選択", () => focusableCards[selectedRow]?.focus())));
+        makeButton(el, "答案をキーボードで選択", () => focusAnswer(focusableCards[selectedRow]))));
     }
     refreshPalette();
     revealActiveTab(focus);
+
+    function focusAnswer(card) {
+      if (!card) return;
+      card.focus({ preventScroll: true });
+      card.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      if (card.getBoundingClientRect().top < sticky.getBoundingClientRect().bottom) {
+        card.scrollIntoView?.({ block: "start", inline: "nearest" });
+      }
+    }
 
     function moveCardFocus(event) {
       if (event.target !== focusableCards[selectedRow]) return;
@@ -730,23 +775,32 @@ export function renderGrade(ctx, sessionId, classId) {
       const neighbor = focusableCards[selectedRow + steps[event.key]];
       if (!neighbor) return;
       event.preventDefault();
-      neighbor.focus();
+      focusAnswer(neighbor);
     }
 
     function drawCard(row, className) {
-      const name = rosterName(row);
-      const accessibleName = combined ? className + " " + name : name;
-      const card = el("article", { class: "grade-card", tabindex: -1, ...(combined ? { "aria-label": accessibleName } : {}) });
+      const card = el("article", { class: "grade-card", tabindex: -1 });
+      const nameLabel = el("strong", {});
+      let accessibleName;
+      function refreshName() {
+        const name = rosterName(row, nameStyle);
+        nameLabel.textContent = name;
+        nameLabel.title = name;
+        accessibleName = combined ? className + " " + name : name;
+        if (combined) card.setAttribute("aria-label", accessibleName);
+      }
+      refreshName();
       const rowIndex = focusableCards.length;
       card.addEventListener("focusin", () => { selectedRow = rowIndex; });
       focusableCards.push(card);
       const status = el("span", { class: "grade-card-mark", "aria-live": "polite" });
       const cardTools = el("div", { class: "grade-card-tools" }, status);
-      const student = el("div", { class: "grade-card-head" }, el("strong", {}, name), cardTools);
+      const student = el("div", { class: "grade-card-head" }, nameLabel, cardTools);
       const page = row.pages?.[pageIndex];
       const usable = !row.absent && row.confirmed && page;
 
       if (!usable) {
+        nameViews.push(refreshName);
         card.dataset.state = row.absent ? "absent" : "unavailable";
         status.textContent = row.absent ? "欠席" : "採点待ち";
         const reason = row.absent ? "欠席" : row.confirmed ? "このページの答案がありません" : "答案の割り当てを確認してください";
@@ -816,6 +870,12 @@ export function renderGrade(ctx, sessionId, classId) {
 
       card.append(student, crop);
       markViews.push(showMark);
+      nameViews.push(() => {
+        refreshName();
+        annotation.setAttribute("aria-label", accessibleName + "の答案全体を開く");
+        partialPoints.setAttribute("aria-label", accessibleName + "の部分点");
+        showMark();
+      });
       showMark();
       void media.crop(page, question, { maxEdge: 700 }).then(canvas => {
         if (crop.isConnected) crop.replaceChildren(canvas);

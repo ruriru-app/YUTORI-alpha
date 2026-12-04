@@ -1,6 +1,7 @@
 import * as media from './alpha-media.mjs';
 import {openStore,createBackup,restoreBackup,createTemplateShare,readTemplateShare} from './alpha-store.mjs';
-import {parseRoster,groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
+import {groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
+import {formatRoster,parseRoster,preserveRosterReading,updateRosterReadings} from './alpha-roster.mjs';
 import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows} from './alpha-import.mjs';
 import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
@@ -328,18 +329,45 @@ function renderClasses(ctx,editingId) {
     identityField('学校','school',school,state.classes.map(group=>group.school)),
     identityField('学年','grade',grade,state.classes.map(group=>entryGrade(group.grade)),'年'),
     identityField('クラス名','class',name,state.classes.map(group=>group.name)));
-  const pasted=el('textarea',{rows:9,placeholder:'1\t山田 花\n2\t佐藤 海',value:selected?.students.map(row=>row.no+'\t'+row.name).join('\n') || ''});
+  const pasted=el('textarea',{rows:9,placeholder:'出席番号\t氏名\tなまえ\n1\t山田 花\tやまだ はな\n2\t佐藤 海\tさとう うみ',value:formatRoster(selected?.students || [])});
   const feedback=el('p',{class:'notice error',hidden:true,role:'alert'});
   feedback.hidden=true;
   const submit=el('button',{type:'submit',class:'primary'},selected?'名簿を更新':'名簿を保存');
   const rosterFile=el('input',{type:'file',accept:'.csv,.tsv,.txt,text/plain,text/csv'});
+  const preview=el('div',{class:'table-wrap roster-preview',hidden:true});
+  function previewRoster() {
+    preview.replaceChildren();
+    preview.hidden=true;
+    feedback.hidden=true;
+    if (!pasted.value.trim()) return;
+    try {
+      const rows=parseRoster(pasted.value);
+      if (!rows.length) return;
+      const headers=['出席番号','氏名','なまえ'];
+      preview.replaceChildren(el('table',{'aria-label':'名簿のプレビュー'},
+        el('thead',{},el('tr',{},headers.map(label=>el('th',{scope:'col'},label)))),
+        el('tbody',{},rows.map(row=>el('tr',{},[row.no,row.name,row.nameKana || ''].map(value=>el('td',{},value)))))));
+      preview.hidden=false;
+    } catch(error) {
+      feedback.textContent=error.message;
+      feedback.hidden=false;
+    }
+  }
+  pasted.addEventListener('input',previewRoster);
   rosterFile.addEventListener('change',async () => {
-    if (rosterFile.files[0]) {
-      const bytes=new Uint8Array(await rosterFile.files[0].arrayBuffer());
+    const file=rosterFile.files[0];
+    if (!file) return;
+    try {
+      const bytes=new Uint8Array(await file.arrayBuffer());
       try { pasted.value=new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
       catch { pasted.value=new TextDecoder('shift_jis').decode(bytes); }
-    }
+      previewRoster();
+    } catch(error) {
+      feedback.textContent=error.message || '名簿ファイルを読み込めませんでした。';
+      feedback.hidden=false;
+    } finally { rosterFile.value=''; }
   });
+  previewRoster();
   const form=el('form',{class:'stack',onsubmit:async event=>{
     event.preventDefault();
     feedback.hidden=true;
@@ -353,13 +381,27 @@ function renderClasses(ctx,editingId) {
       }
       const roster=parseRoster(pasted.value);
       if (!roster.length) throw new Error('出席番号と氏名を入力してください。');
-      const old=new Map((selected?.students || []).map(row=>[row.no,row]));
-      const revised={...info,id:selected?.id || uid(),students:roster.map(row=>({...row,
-        id:old.get(row.no)?.name===row.name?old.get(row.no).id:uid()}))};
-      const previous=state.classes;
-      state.classes=previous.some(group=>group.id===revised.id)
-        ? previous.map(group=>group.id===revised.id?revised:group) : [...previous,revised];
-      try { await ctx.save(); } catch (error) { state.classes=previous; throw error; }
+      if (pendingRecordChange) await pendingRecordChange;
+      const old=new Map((selected?.students || []).map(row=>[String(row.no),row]));
+      const students=roster.map(row=>{
+        const current=old.get(row.no);
+        const existing=current?.name===row.name?current:null;
+        return {...preserveRosterReading(row,existing),id:existing?.id || uid()};
+      });
+      const revised={...info,id:selected?.id || uid(),students};
+      const previousClasses=state.classes;
+      const previousSessions=state.sessions;
+      const explicitReadings=new Set(roster.filter(row=>typeof row.nameKana==='string').map(row=>row.no));
+      const editedReadings=students.filter(student=>explicitReadings.has(student.no) && typeof student.nameKana==='string');
+      const revisedSessions=selected && editedReadings.length
+        ? updateRosterReadings(previousSessions,{...revised,students:editedReadings}) : previousSessions;
+      state.classes=selected?previousClasses.map(group=>group.id===revised.id?revised:group):[...previousClasses,revised];
+      state.sessions=revisedSessions;
+      try { await ctx.save(); } catch (error) {
+        state.classes=previousClasses;
+        if (state.sessions===revisedSessions) state.sessions=previousSessions;
+        throw error;
+      }
       message('クラス名簿を保存しました。');
       go('classes');
     } catch (error) {
@@ -367,7 +409,9 @@ function renderClasses(ctx,editingId) {
       feedback.hidden=false;
     } finally { submit.disabled=false; }
   }},identityFields,
-  field('名簿（出席番号、氏名）',pasted),el('p',{class:'muted'},'表計算ソフトの2列を貼り付けるか、名簿ファイルを選びます。'),rosterFile,feedback,
+  field('名簿（出席番号、氏名、なまえ）',pasted),
+  el('p',{class:'muted'},'表計算ソフトの出席番号・氏名・なまえを貼り付けるか、名簿ファイルを選びます。なまえの列は省略できます。'),
+  rosterFile,feedback,preview,
   el('div',{class:'toolbar'},submit));
   const backupFile=el('input',{type:'file',accept:'.yutori-alpha,application/json',hidden:true});
   backupFile.addEventListener('change',async () => {
