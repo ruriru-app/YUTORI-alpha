@@ -135,11 +135,12 @@ test("keeps valid small fractional scores when adding points", () => {
   assert.equal(result.max, 0.000000003);
 });
 
-test("answer paper zooms independently and stores styled marks, multiline boxes and size changes", async () => {
+test("answer paper follows the question at 300% and edits anchored text before storing it", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
   const legacy = { kind: "text", x: .6, y: .7, text: "以前の注釈" };
   const input = { written: { points: 0, notes: [legacy] } };
-  const { root, row, byClass } = gradeView(renderGrade, { grades: input });
+  const source = { ...template, regions: [{ ...written, x: .69, y: .72, w: .18, h: .12 }, choice, vocabulary] };
+  const { root, row, byClass } = gradeView(renderGrade, { grades: input, source });
   await byClass("grade-card-zoom", "button").fire("click");
   const dialog = byClass("grade-dialog");
   const attr = (key, value) => dialog.find(node => Object.hasOwn(node.attrs, key)
@@ -150,15 +151,25 @@ test("answer paper zooms independently and stores styled marks, multiline boxes 
   assert.equal(toolbar.find(node => node === slider), slider);
   assert.equal(toolbar.find(node => node === sheet), null);
   assert.equal(Number(slider.value), 100);
-  slider.value = "175";
+  assert.equal(slider.attrs.max, 300);
+  const paper = byClass("grade-paper");
+  const canvas = dialog.find(node => node.tag === "canvas");
+  paper.getBoundingClientRect = () => ({ left: 50, top: 40, width: 200, height: 200 });
+  paper.clientWidth = 200;
+  paper.clientHeight = 200;
+  const scaledCanvasBounds = () => ({ left: 50 - paper.scrollLeft, top: 40 - paper.scrollTop,
+    width: parseInt(sheet.style.width) * 2, height: parseInt(sheet.style.width) * 3 });
+  canvas.getBoundingClientRect = scaledCanvasBounds;
+  slider.value = "300";
   await slider.fire("input");
-  assert.equal(sheet.style.width, "175%");
-  assert.equal(attr("data-alpha-answer-zoom-value").textContent, "175%");
+  assert.equal(sheet.style.width, "300%");
+  assert.equal(attr("data-alpha-answer-zoom-value").textContent, "300%");
+  assert.equal(Math.round(paper.scrollLeft), 368);
+  assert.equal(Math.round(paper.scrollTop), 602);
 
   const drawing = attr("data-alpha-annotation-mode", "line");
   const textMode = attr("data-alpha-annotation-mode", "text");
   const viewMode = attr("data-alpha-annotation-mode", "view");
-  const canvas = dialog.find(node => node.tag === "canvas");
   canvas.getBoundingClientRect = () => ({ left: -100, top: 40, width: 400, height: 300 });
   const pointer = { button: 0, pointerId: 1, isPrimary: true, pointerType: "touch" };
   const place = async (start, end = start) => {
@@ -185,14 +196,45 @@ test("answer paper zooms independently and stores styled marks, multiline boxes 
   assert.equal(row.grades.written.notes.length, 2);
 
   await textMode.fire("click");
+  const form = attr("data-alpha-annotation-editor");
   const text = attr("data-alpha-annotation-text");
+  assert.equal(form.hidden, true);
   assert.equal(text.tag, "textarea");
+  assert.equal(form.find(node => node === text), text);
+  byClass("grade-paper-workspace").getBoundingClientRect = paper.getBoundingClientRect;
+  form.getBoundingClientRect = () => ({ width: 140, height: 110 });
+  await place([180, 210]);
+  assert.equal(form.hidden, false);
+  assert.equal(text.ownerDocument.activeElement, text);
+  assert.deepEqual([form.style.left, form.style.top], ["54px", "84px"]);
+  assert.equal(row.grades.written.notes.length, 2);
+  await form.fire("submit");
+  assert.equal(row.grades.written.notes.length, 2);
+  text.value = "取り消す文字";
+  await attr("data-alpha-annotation-cancel").fire("click");
+  assert.equal(form.hidden, true);
+  assert.equal(row.grades.written.notes.length, 2);
+
+  await textMode.fire("click");
+  await place([180, 210]);
+  let cancelledClose = false;
+  await dialog.fire("cancel", { preventDefault() { cancelledClose = true; } });
+  assert.equal(cancelledClose, true);
+  assert.equal(form.hidden, true);
+  assert.equal(dialog.open, true);
+
+  await textMode.fire("click");
+  await place([180, 210]);
   text.value = "一行目\n二行目";
   const size = attr("data-alpha-annotation-text-size");
   size.value = "large";
   await size.fire("change");
-  await place([20, 130]);
-  assert.deepEqual(row.grades.written.notes[2], { kind: "text", x: .3, y: .3, text: "一行目\n二行目", size: "large", box: true });
+  canvas.getBoundingClientRect = () => ({ left: -198, top: -40, width: 400, height: 300 });
+  await paper.fire("scroll");
+  assert.deepEqual([form.style.left, form.style.top], ["32px", "84px"]);
+  await form.fire("submit");
+  assert.equal(form.hidden, true);
+  assert.deepEqual(row.grades.written.notes[2], { kind: "text", x: .7, y: 170 / 300, text: "一行目\n二行目", size: "large", box: true });
   assert.equal(viewMode.attrs["aria-pressed"], "true");
   assert.equal(canvas.style.touchAction, "auto");
 
@@ -206,7 +248,14 @@ test("answer paper zooms independently and stores styled marks, multiline boxes 
   await attr("data-alpha-answer-page", "1").fire("click");
   assert.equal(drawing.disabled, true);
   assert.equal(textMode.disabled, true);
-  assert.equal(slider.value, "175");
+  assert.equal(slider.value, "300");
+  canvas.getBoundingClientRect = scaledCanvasBounds;
+  paper.scrollLeft = 80;
+  paper.scrollTop = 200;
+  slider.value = "200";
+  await slider.fire("input");
+  assert.equal(Math.round(paper.scrollLeft), 20);
+  assert.equal(Math.round(paper.scrollTop), 100);
   assert.equal(root.find(node => node.attrs.id === "alpha-grade-answers").attrs["aria-labelledby"], "alpha-grade-tab-1");
 });
 

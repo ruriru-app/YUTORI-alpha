@@ -297,10 +297,11 @@ input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearan
 .grade-paper-zoom output {min-width:2.6rem;text-align:end;font-variant-numeric:tabular-nums}
 .grade-paper-options {display:grid;gap:.42rem;min-width:0}
 .grade-annotation-options {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .7rem;min-width:0}
-.grade-paper-options label,.grade-note label {display:inline-flex;align-items:center;gap:.35rem;font-size:.83rem}
-.grade-paper-options select,.grade-note select {min-height:2rem;padding:.3rem .36rem;font-size:.83rem}
+.grade-paper-options label,.grade-note label,.grade-paper-text-editor label {display:inline-flex;align-items:center;gap:.35rem;font-size:.83rem}
+.grade-paper-options select,.grade-note select,.grade-paper-text-editor select {min-height:2rem;padding:.3rem .36rem;font-size:.83rem}
 .grade-dialog-content {grid-template: minmax(0,1fr) / minmax(0,1fr);gap:0;min-height:0}
 .grade-dialog-content:has(> .grade-paper-notes:not([hidden])) {grid-template-columns:minmax(0,1fr) minmax(13rem,23%)}
+.grade-paper-workspace {position:relative;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);min-width:0;min-height:0}
 .grade-paper {
   min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;
   padding:.65rem;background:var(--background);scrollbar-gutter:stable;
@@ -314,8 +315,15 @@ input.grade-card-points[type="number"] {width:3.35rem;min-height:1.9rem;appearan
 .grade-note {display:flex;gap:.35rem;align-items:center;flex-wrap:wrap;padding:.5rem;border:1px solid var(--line);border-radius:8px}
 .grade-note .grade-actions {gap:.3rem}
 .grade-note button {min-height:2rem;padding:.27rem .42rem;font-size:.79rem}
-.grade-text,.grade-note textarea {min-height:2.65rem;max-height:8rem;font-size:.88rem}
-.grade-paper-options .grade-text {flex:1 1 13rem;max-width:min(30rem,100%);max-height:18dvh}
+.grade-note textarea {min-height:2.65rem;max-height:8rem;font-size:.88rem}
+.grade-paper-text-editor {
+  position:absolute;z-index:1;display:grid;align-content:start;gap:.48rem;
+  width:min(18rem,calc(100% - 1.75rem));max-height:calc(100% - 1.75rem);overflow:auto;overscroll-behavior:contain;
+  padding:.58rem;border:1px solid var(--accent-dark);border-radius:8px;background:var(--paper);box-shadow:var(--shadow)
+}
+.grade-paper-text-editor .grade-text {min-height:3.5rem;max-height:min(8rem,28dvh);font-size:1rem}
+.grade-paper-text-editor .grade-actions {gap:.3rem .5rem}
+.grade-paper-text-editor button {min-height:2.1rem;padding:.3rem .48rem;font-size:.83rem}
 @media (max-width:760px) {
   .grade-dialog {width:calc(100% - .8rem);height:calc(100dvh - .8rem);border-radius:10px}
   .grade-paper-header,.grade-paper {padding:.45rem}

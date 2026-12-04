@@ -910,6 +910,7 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
   let drag = null;
   let source = null;
   let revision = 0;
+  let draftPoint = null;
   const lineFormat = { style: "solid", thickness: "medium" };
   let textSize = "medium";
 
@@ -921,7 +922,7 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
   const paper = el("div", { class: "grade-paper", tabindex: 0, role: "region", "aria-label": "答案のプレビュー" }, sheet, status);
   const noteList = el("div", { class: "grade-notes" });
   const hint = el("p", { class: "muted", "aria-live": "polite" });
-  const text = el("textarea", { class: "grade-text", maxlength: 120, rows: 2, placeholder: "注釈を入力",
+  const text = el("textarea", { class: "grade-text", maxlength: 120, rows: 2, required: true, placeholder: "注釈を入力",
     "aria-label": "答案に書き込む注釈", "data-alpha-annotation-text": "" });
   text.value = "";
 
@@ -936,22 +937,32 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
   const size = annotationChoice(el, "文字サイズ", annotationTextSizes, textSize,
     { "data-alpha-annotation-text-size": "" }, (value) => { textSize = value; });
   const lineOptions = el("div", { class: "grade-annotation-options" }, lineStyle.field, lineThickness.field);
-  const textOptions = el("div", { class: "grade-annotation-options" }, text, size.field);
-  const options = el("div", { class: "grade-paper-options" }, lineOptions, textOptions);
+  const options = el("div", { class: "grade-paper-options" }, lineOptions);
+  const textEditor = el("form", { class: "grade-paper-text-editor", hidden: true, "aria-label": "注釈の入力",
+    "data-alpha-annotation-editor": "" }, text, el("div", { class: "grade-actions" }, size.field,
+    el("button", { type: "submit", class: "primary", "data-alpha-annotation-save": "" }, "保存"),
+    makeButton(el, "取り消し", cancelText, { "data-alpha-annotation-cancel": "" })));
+  const workspace = el("div", { class: "grade-paper-workspace" }, paper, textEditor);
+  textEditor.addEventListener("submit", saveText);
+
+  paper.addEventListener("scroll", positionTextEditor, { passive: true });
   const notesPanel = el("aside", { class: "grade-paper-notes" }, el("h3", {}, "設問の注釈"), hint, noteList);
 
   const pages = Array.from({ length: pageCount }, (_, index) =>
     makeButton(el, `${index + 1}ページ`, () => openPage(index), { "data-alpha-answer-page": String(index) }));
   const zoomId = "alpha-answer-paper-zoom";
-  const zoom = el("input", { id: zoomId, type: "range", min: 75, max: 200, step: 5,
+  const zoom = el("input", { id: zoomId, type: "range", min: 75, max: 300, step: 5,
     "aria-valuetext": "100%", "data-alpha-answer-zoom": "" });
   zoom.value = "100";
   const zoomOutput = el("output", { for: zoomId, "data-alpha-answer-zoom-value": "" }, "100%");
   zoom.addEventListener("input", () => {
+    const point = source && (answerCenter() ?? readingCenter());
     const percent = zoom.value + "%";
     sheet.style.width = percent;
     zoom.setAttribute("aria-valuetext", percent);
     zoomOutput.textContent = percent;
+    if (point) centerPaperOn(point);
+    positionTextEditor();
   });
   const toolbar = el("div", { class: "grade-paper-toolbar" },
     el("div", { class: "grade-actions", role: "group", "aria-label": "答案のページ" }, ...pages),
@@ -962,11 +973,118 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
       el("header", { class: "grade-paper-header" },
         el("div", { class: "grade-question" }, el("h2", {}, name), makeButton(el, "閉じる", () => dialog.close())),
         toolbar, options),
-      el("div", { class: "grade-dialog-content" }, paper, notesPanel)));
-  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      el("div", { class: "grade-dialog-content" }, workspace, notesPanel)));
+  const browser = dialog.ownerDocument?.defaultView;
+  const visualViewport = browser?.visualViewport;
+  const resize = browser?.ResizeObserver ? new browser.ResizeObserver(positionTextEditor) : null;
+  resize?.observe(paper);
+  resize?.observe(textEditor);
+  visualViewport?.addEventListener("resize", positionTextEditor, { passive: true });
+  visualViewport?.addEventListener("scroll", positionTextEditor, { passive: true });
+  dialog.addEventListener("cancel", (event) => {
+    if (textEditor.hidden) return;
+    event.preventDefault();
+    cancelText();
+  });
+  dialog.addEventListener("close", () => {
+    resize?.disconnect();
+    visualViewport?.removeEventListener("resize", positionTextEditor);
+    visualViewport?.removeEventListener("scroll", positionTextEditor);
+    dialog.remove();
+  }, { once: true });
   screen.append(dialog);
   dialog.showModal();
   void openPage(pageIndex);
+
+  function paperViewport() {
+    const bounds = paper.getBoundingClientRect();
+    return {
+      left: bounds.left + (paper.clientLeft ?? 0), top: bounds.top + (paper.clientTop ?? 0),
+      width: paper.clientWidth ?? bounds.width, height: paper.clientHeight ?? bounds.height,
+    };
+  }
+
+  function answerCenter() {
+    const { x, y, w, h } = question;
+    if (pageIndex !== questionIndex || ![x, y, w, h].every(Number.isFinite)) return null;
+    return { x: x + w / 2, y: y + h / 2 };
+  }
+
+  function readingCenter() {
+    const viewport = paperViewport();
+    const bounds = canvas.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return null;
+    return pagePoint(viewport.left + viewport.width / 2, viewport.top + viewport.height / 2, bounds);
+  }
+
+  function centerPaperOn(point) {
+    const viewport = paperViewport();
+    const bounds = canvas.getBoundingClientRect();
+    if (viewport.width <= 0 || viewport.height <= 0) return;
+    paper.scrollLeft += bounds.left + point.x * bounds.width - viewport.left - viewport.width / 2;
+    paper.scrollTop += bounds.top + point.y * bounds.height - viewport.top - viewport.height / 2;
+  }
+
+  function positionTextEditor() {
+    if (textEditor.hidden || !draftPoint) return;
+    const viewport = paperViewport();
+    if (visualViewport) {
+      const left = Math.max(visualViewport.offsetLeft, viewport.left);
+      const top = Math.max(visualViewport.offsetTop, viewport.top);
+      viewport.width = Math.min(visualViewport.offsetLeft + visualViewport.width, viewport.left + viewport.width) - left;
+      viewport.height = Math.min(visualViewport.offsetTop + visualViewport.height, viewport.top + viewport.height) - top;
+      viewport.left = left;
+      viewport.top = top;
+      if (viewport.width > 12 && viewport.height > 12) {
+        textEditor.style.maxWidth = viewport.width - 12 + "px";
+        textEditor.style.maxHeight = viewport.height - 12 + "px";
+      }
+    }
+    if (viewport.width <= 0 || viewport.height <= 0) return;
+    const bounds = canvas.getBoundingClientRect();
+    const origin = workspace.getBoundingClientRect();
+    const editor = textEditor.getBoundingClientRect();
+    const place = (target, first, available, length) => {
+      const start = first + 6;
+      const last = Math.max(start, first + available - length - 6);
+      return Math.max(start, Math.min(last, target));
+    };
+    textEditor.style.left = place(bounds.left + draftPoint.x * bounds.width, viewport.left, viewport.width, editor.width) - origin.left + "px";
+    textEditor.style.top = place(bounds.top + draftPoint.y * bounds.height, viewport.top, viewport.height, editor.height) - origin.top + "px";
+  }
+
+  function syncTextEditor(focus = false) {
+    textEditor.hidden = mode !== "text" || editIndex !== null || !draftPoint;
+    if (!textEditor.hidden) {
+      positionTextEditor();
+      if (focus) text.focus({ preventScroll: true });
+    }
+  }
+
+  function closeText() {
+    draftPoint = null;
+    text.value = "";
+  }
+
+  function cancelText() {
+    closeText();
+    setMode("view");
+    viewButton.focus({ preventScroll: true });
+  }
+
+  function saveText(event) {
+    event.preventDefault();
+    if (textEditor.hidden || !draftPoint) return;
+    const value = text.value.trim();
+    if (!value) {
+      text.focus({ preventScroll: true });
+      ctx.message("注釈の文字を入力してください。", true);
+      return;
+    }
+    const point = draftPoint;
+    closeText();
+    addNote({ kind: "text", ...point, text: value, size: textSize, box: true });
+  }
 
   async function openPage(index) {
     pageIndex = index;
@@ -996,6 +1114,8 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
       status.hidden = true;
       sheet.hidden = false;
       paint();
+      const point = answerCenter();
+      if (point) centerPaperOn(point);
     } catch {
       if (dialog.open && request === revision) status.textContent = "答案を表示できません。";
     }
@@ -1010,11 +1130,9 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
     lineButton.setAttribute("aria-pressed", String(mode === "line"));
     textButton.setAttribute("aria-pressed", String(mode === "text"));
     viewButton.setAttribute("aria-pressed", String(mode === "view"));
-    canvas.style.touchAction = mode === "view" ? "auto" : "none";
+    canvas.style.touchAction = mode === "line" ? "none" : "auto";
     canvas.style.cursor = mode === "view" ? "auto" : "crosshair";
-    lineOptions.hidden = mode !== "line";
-    textOptions.hidden = mode !== "text" || editNote !== undefined;
-    options.hidden = lineOptions.hidden && textOptions.hidden;
+    options.hidden = mode !== "line";
     if (mode === "line") {
       lineStyle.setValue(editNote ? editNote.style : lineFormat.style);
       lineThickness.setValue(editNote ? editNote.thickness : lineFormat.thickness);
@@ -1022,9 +1140,9 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
     if (pageIndex !== questionIndex) hint.textContent = "この設問のページに戻ると、注釈を付けられます。";
     else if (editNote) hint.textContent = "答案上の移動先を選びます。";
     else if (mode === "line") hint.textContent = "答案の上をドラッグして赤線を引きます。";
-    else if (mode === "text") hint.textContent = "文字を入力してから、答案の書き込む場所を選びます。";
+    else if (mode === "text") hint.textContent = "答案の書き込む場所を選び、注釈を入力します。";
     else hint.textContent = "赤線や文字を選ぶと答案に書き込めます。";
-    if (!textOptions.hidden) text.focus({ preventScroll: true });
+    syncTextEditor(true);
     drawNotes();
     paint();
   }
@@ -1143,13 +1261,7 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
       return;
     }
     if (drag) return;
-    const note = editingNote() ?? (mode === "line"
-      ? { kind: "line", ...lineFormat }
-      : { kind: "text", text: text.value.trim(), size: textSize, box: true });
-    if (note.kind === "text" && !note.text) {
-      text.focus({ preventScroll: true });
-      return;
-    }
+    const note = editingNote() ?? (mode === "line" ? { kind: "line", ...lineFormat } : { kind: "text" });
     event.preventDefault();
     const point = eventPoint(event);
     drag = { id: event.pointerId, pointerType: event.pointerType, note, start: point, end: point };
@@ -1170,8 +1282,10 @@ function openAnswerPaper(ctx, screen, template, row, name, question, onChange) {
     drag = null;
     if (note.kind === "line" && distance >= 3) addNote(lineAt({ note, start, end }));
     else if (note.kind === "text" && distance <= 10) {
-      if (editIndex === null) text.value = "";
-      addNote({ ...note, ...end });
+      if (editIndex === null) {
+        draftPoint = end;
+        syncTextEditor(true);
+      } else addNote({ ...note, ...end });
     } else paint();
   });
   function cancelDrag() {
