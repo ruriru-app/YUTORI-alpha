@@ -138,20 +138,29 @@ function redoItemsForStudent(ranked, row, pages, printRates) {
     if (!selected.length) return [];
 
     const fallback = selected.filter(small => !small.region);
+    const contained = smallQuestions.filter(small => small.region && containsRedoRegion(problem, small.region));
+    const inside = new Set(contained);
     const wrongAnswers = small => small.questions.filter(question => assessedMark(row, question) === "ng"
       && validPageRect(pages, question));
-    const fallbackAnswers = fallback.flatMap(wrongAnswers);
-    const visibleAnswers = new Set(fallbackAnswers);
-    const childPrompts = smallQuestions.flatMap(small => small.region ? [small.region] : []);
+    const insideAnswers = small => small.questions.filter(question => validPageRect(pages, question)
+      && containsRedoRegion(problem, question));
+    const questions = [...fallback.flatMap(wrongAnswers),
+      ...selected.filter(small => inside.has(small)).flatMap(small =>
+        wrongAnswers(small).filter(answer => containsRedoRegion(problem, answer)))];
+    const keptAnswers = contained.flatMap(insideAnswers);
+    const visibleAnswers = new Set([...questions, ...keptAnswers]);
+    const childPrompts = smallQuestions.flatMap(small => !inside.has(small) && small.region ? [small.region] : []);
     const coveredAnswers = smallQuestions.flatMap(small => small.questions.filter(question =>
       !visibleAnswers.has(question) && validPageRect(pages, question)));
     const selectedSlots = new Set(selected);
-    const otherPrompts = smallQuestions.flatMap(small => !selectedSlots.has(small) && small.region ? [small.region] : []);
+    const otherPrompts = smallQuestions.flatMap(small =>
+      (inside.has(small) || !selectedSlots.has(small)) && small.region ? [small.region] : []);
     const otherAnswers = smallQuestions.flatMap(small => small.questions.filter(question =>
-      assessedMark(row, question) !== "ng" && validPageRect(pages, question)));
+      (inside.has(small) || assessedMark(row, question) !== "ng") && validPageRect(pages, question)));
     return [{
-      problem, questions: fallbackAnswers, masks: [...childPrompts, ...coveredAnswers],
-      subquestions: selected.filter(small => small.region).map(small => ({
+      problem, questions, masks: [...childPrompts, ...coveredAnswers],
+      preserve: [...contained.map(small => small.region), ...keptAnswers],
+      subquestions: selected.filter(small => small.region && !inside.has(small)).map(small => ({
         ...small, questions: wrongAnswers(small), masks: [...otherPrompts, ...otherAnswers],
       })),
       rateLines: printRates ? redoRateLines(selected, problem.w * pageSize(pages[problem.page]).mmWidth) : [],
@@ -192,11 +201,15 @@ const redoAnswerGap = 2.5;
 const redoTolerance = 1e-7;
 const redoMaskPaddingMm = .6;
 
+function containsRedoRegion(region, part) {
+  return part.page === region.page
+    && part.x >= region.x - redoTolerance && part.y >= region.y - redoTolerance
+    && part.x + part.w <= region.x + region.w + redoTolerance
+    && part.y + part.h <= region.y + region.h + redoTolerance;
+}
+
 function relativeAnswerOutline(region, answer, size) {
-  if (answer.page !== region.page
-    || answer.x < region.x - redoTolerance || answer.y < region.y - redoTolerance
-    || answer.x + answer.w > region.x + region.w + redoTolerance
-    || answer.y + answer.h > region.y + region.h + redoTolerance) return null;
+  if (!containsRedoRegion(region, answer)) return null;
   return {w: answer.w * size.mmWidth, h: answer.h * size.mmHeight,
     x: (answer.x - region.x) * size.mmWidth, y: (answer.y - region.y) * size.mmHeight};
 }
@@ -255,7 +268,7 @@ function redoLayout(widthMm, heightMm, sourcePages, problems) {
   let rowHeight = 0;
   let missing = 0;
   for (const item of problems) {
-    const {problem, rateLines, masks} = item;
+    const {problem, rateLines, masks, preserve} = item;
     const {w, h, blockWidth, blockHeight, answerOutlines, answerCrops, subquestionCrops} =
       redoProblemGeometry(sourcePages, item);
     const labelHeight = redoLabelHeight + redoRateLineHeight * rateLines.length;
@@ -271,7 +284,7 @@ function redoLayout(widthMm, heightMm, sourcePages, problems) {
     const promptY = y + labelHeight;
     const positioned = bounds => ({...bounds, x: x + bounds.x, y: promptY + bounds.y});
     placements.push({
-      problem, x, y: promptY, w, h, rateLines, masks, labelWidth: blockWidth,
+      problem, x, y: promptY, w, h, rateLines, masks, preserve, labelWidth: blockWidth,
       answerOutlines: answerOutlines.map(positioned), answerCrops: answerCrops.map(positioned),
       subquestionCrops: subquestionCrops.map(positioned),
     });
@@ -858,40 +871,56 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
   const maxEdge = Math.max(canvas.width, canvas.height);
   drawing.save();
 
-  async function drawOriginalCrop(region, {x, y, w, h, masks = []}) {
+  async function drawOriginalCrop(region, {x, y, w, h, masks = [], preserve = []}) {
     const page = template.pages[region.page];
     const crop = await ctx.media.crop(page, region, {maxEdge});
     try {
       drawing.drawImage(crop, x, y, w, h);
+      if (!masks.length) return;
+      const {mmWidth, mmHeight} = pageSize(page);
+      const padX = redoMaskPaddingMm / mmWidth;
+      const padY = redoMaskPaddingMm / mmHeight;
+      const cropBounds = (part, paddingX = 0, paddingY = 0) => {
+        if (part.page !== region.page) return null;
+        const left = Math.max(region.x, part.x - paddingX);
+        const top = Math.max(region.y, part.y - paddingY);
+        const right = Math.min(region.x + region.w, part.x + part.w + paddingX);
+        const bottom = Math.min(region.y + region.h, part.y + part.h + paddingY);
+        return right > left && bottom > top ? {
+          left: (left - region.x) * mmWidth, top: (top - region.y) * mmHeight,
+          right: (right - region.x) * mmWidth, bottom: (bottom - region.y) * mmHeight,
+        } : null;
+      };
+      // The original's printed stroke can extend past its registered rectangle.
+      const excluded = masks.map(mask => cropBounds(mask, padX, padY)).filter(Boolean);
+      drawing.save();
+      drawing.fillStyle = "#fff";
+      for (const bounds of excluded) {
+        drawing.fillRect(x + bounds.left, y + bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+      }
+      drawing.restore();
+
+      // A partly overlapping small question must not erase content from one already inside the major crop.
+      for (const bounds of preserve.map(part => cropBounds(part)).filter(Boolean)) {
+        const intersects = excluded.some(mask => bounds.left < mask.right && mask.left < bounds.right
+          && bounds.top < mask.bottom && mask.top < bounds.bottom);
+        if (!intersects) continue;
+        const width = bounds.right - bounds.left;
+        const height = bounds.bottom - bounds.top;
+        drawing.drawImage(crop, bounds.left * crop.width / w, bounds.top * crop.height / h,
+          width * crop.width / w, height * crop.height / h, x + bounds.left, y + bounds.top, width, height);
+      }
     } finally {
       crop.width = 1;
       crop.height = 1;
     }
-    if (!masks.length) return;
-    const {mmWidth, mmHeight} = pageSize(page);
-    const padX = redoMaskPaddingMm / mmWidth;
-    const padY = redoMaskPaddingMm / mmHeight;
-    drawing.save();
-    drawing.fillStyle = "#fff";
-    for (const mask of masks) {
-      if (mask.page !== region.page) continue;
-      // The original's printed stroke can extend past its registered rectangle.
-      const left = Math.max(region.x, mask.x - padX);
-      const top = Math.max(region.y, mask.y - padY);
-      const right = Math.min(region.x + region.w, mask.x + mask.w + padX);
-      const bottom = Math.min(region.y + region.h, mask.y + mask.h + padY);
-      if (right <= left || bottom <= top) continue;
-      drawing.fillRect(x + (left - region.x) * mmWidth, y + (top - region.y) * mmHeight,
-        (right - left) * mmWidth, (bottom - top) * mmHeight);
-    }
-    drawing.restore();
   }
 
   try {
     drawing.scale(canvas.width / widthMm, canvas.height / heightMm);
     drawing.fillStyle = "#222c33";
-    drawing.strokeStyle = "#273039";
-    drawing.lineWidth = .24;
+    drawing.strokeStyle = "#c91e32";
+    drawing.lineWidth = .36;
     drawing.textAlign = "left";
     drawing.textBaseline = "middle";
     drawing.font = "700 6.5px " + printFont;

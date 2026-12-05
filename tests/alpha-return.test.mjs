@@ -667,8 +667,8 @@ test("redo prints only the wrong registered small question beneath its common pr
   const {makeReturnPlan} = await moduleUnderTest();
   const pages = [paper(420, 297)];
   const subquestions = [
-    {id: "s1", label: "小問1", x: .10, y: .22, w: .20, h: .10},
-    {id: "s2", label: "小問2", x: .10, y: .34, w: .20, h: .10},
+    {id: "s1", label: "小問1", x: .06, y: .22, w: .20, h: .10},
+    {id: "s2", label: "小問2", x: .06, y: .34, w: .20, h: .10},
     {id: "s3", label: "小問3", x: .50, y: .20, w: .22, h: .16},
   ];
   const problem = {id: "major", label: "大問1", page: 0, x: .08, y: .1, w: .26, h: .34, subquestions};
@@ -723,4 +723,50 @@ test("redo without a registered small prompt keeps only the incorrect answer as 
   assert.equal(back.redo.placements[0].subquestionCrops.length, 0);
   assert.deepEqual(back.redo.placements[0].answerCrops.map(crop => crop.region.id), ["a1"]);
   assert.deepEqual(back.redo.placements[0].masks.map(mask => mask.id), ["a0", "a2"]);
+});
+
+test("redo keeps small questions inside the major crop and adds red outlines only to mistakes", async () => {
+  const {makeReturnPlan, renderReturnPage} = await moduleUnderTest();
+  const pages = [paper(420, 297)];
+  const problem = {id: "major", label: "大問1", page: 0, x: .05, y: .08, w: .47, h: .35, subquestions: [
+    {id: "s1", label: "小問1", x: .08, y: .13, w: .16, h: .09},
+    {id: "s2", label: "小問2", x: .27, y: .13, w: .16, h: .09},
+    {id: "s3", label: "小問3", x: .41, y: .17, w: .20, h: .12},
+  ]};
+  const regions = problem.subquestions.map((small, index) => ({
+    id: "a"+index, kind: "answer", page: 0, redoProblemId: problem.id, redoSubquestionId: small.id,
+    x: small.x + .03, y: small.y + .05, w: .06, h: .025, points: 2,
+  }));
+  const pupil = makeRow("return", {a0: "ok", a1: "ng", a2: "ng"}, {pages});
+  const active = {template: {pages, regions, redoProblems: [problem]}, cohorts: [{classId: "a", rows: [pupil]}]};
+  const [,back] = makeReturnPlan(active, {layout: "redo", redoPaper: "A4", redoCorrectRate: true});
+  const [major] = back.redo.placements;
+  assert.deepEqual(major.subquestionCrops.map(crop => crop.region.id), ["s3"]);
+  assert.ok(major.subquestionCrops[0].masks.some(mask => mask.id === "s2"));
+  assert.equal(major.answerCrops.length, 0);
+  assert.equal(major.answerOutlines.length, 1);
+  assert.ok(major.answerOutlines[0].x > major.x + (regions[0].x - problem.x) * 420);
+  assert.ok(major.masks.every(mask => mask.id !== "s1" && mask.id !== "s2" && mask.id !== "a0" && mask.id !== "a1"));
+  assert.match(major.rateLines.join(), /小問2 .*小問3/);
+  assert.doesNotMatch(major.rateLines.join(), /小問1/);
+
+  const cropIds = [];
+  const images = [];
+  const outlines = [];
+  const drawing = {save() {}, restore() {}, scale() {}, fillRect() {}, fillText() {},
+    drawImage(...args) { images.push(args); },
+    strokeRect(...bounds) { outlines.push([this.strokeStyle, ...bounds]); }};
+  const previous = globalThis.document;
+  globalThis.document = {createElement: () => ({getContext: () => drawing})};
+  try {
+    await renderReturnPage({media: {crop: async (_source, region) => {
+      cropIds.push(region.id);
+      return {width: 100, height: 100, id: region.id};
+    }}}, active, back);
+  } finally {
+    globalThis.document = previous;
+  }
+  assert.deepEqual(cropIds, ["major", "s3"]);
+  assert.ok(images.some(([crop, ...bounds]) => crop.id === "major" && bounds.length === 8));
+  assert.deepEqual(outlines.map(outline => outline[0]), ["#c91e32", "#c91e32"]);
 });
