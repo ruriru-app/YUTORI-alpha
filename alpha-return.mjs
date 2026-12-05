@@ -176,7 +176,7 @@ function redoItemsForStudent(ranked, row, pages, printRates, includePartial) {
     const mark = assessedMark(row, question);
     return mark === "ng" || (includePartial && mark === "partial");
   };
-  return ranked.flatMap(({problem, sectionLabel, smallQuestions}) => {
+  return ranked.flatMap(({problem, number, sectionLabel, smallQuestions}) => {
     const selected = smallQuestions.filter(({questions}) => questions.some(needsRedo));
     if (!selected.length) return [];
 
@@ -203,7 +203,8 @@ function redoItemsForStudent(ranked, row, pages, printRates, includePartial) {
     const childPrompts = smallQuestions.flatMap(small => !inside.has(small) && small.region ? [small.region] : []);
     const coveredAnswers = allAnswers.filter(answer => !mainAnswers.has(answer) && !relocatedAnswers.has(answer));
     return [{
-      problem, sectionLabel, questions, masks: [...childPrompts, ...coveredAnswers], relocatedAnswers: [...relocatedAnswers],
+      problem, number, sectionLabel, questions, masks: [...childPrompts, ...coveredAnswers],
+      relocatedAnswers: [...relocatedAnswers],
       preserve: [...contained.map(small => small.region), ...mainAnswers], subquestions,
       rateLines: printRates ? redoRateLines(selected, problem.w * pageSize(pages[problem.page]).mmWidth) : [],
       missing: selected.filter(small => !small.region && small.hasSmallQuestion).length,
@@ -234,7 +235,7 @@ function redoClassPlan(problems, session, cohort, options) {
   }
   const priorityOf = item => priority.get(item.problem.id) ?? priority.size;
   const ranked = problems.map(item => ({
-    problem: item.problem, sectionLabel: redoSectionLabel(item.problem, item.number),
+    problem: item.problem, number: item.number, sectionLabel: redoSectionLabel(item.problem, item.number),
     rate: groupedCorrectRate(item.questions, rows) ?? -1,
     smallQuestions: redoSmallQuestions(item, session.template.pages, stats, rows),
   })).sort((left, right) => priorityOf(left) - priorityOf(right) || right.rate - left.rate);
@@ -313,52 +314,73 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized) {
   const top = redoMargin + 16;
   const contentWidth = right - redoMargin;
   const contentHeight = bottom - top;
-  const placements = [];
   const oversized = [];
   const noSpace = [];
   const reduced = [];
-  let x = redoMargin;
-  let y = top;
-  let rowHeight = 0;
-  let missing = 0;
-  for (const item of problems) {
-    const {problem, rateLines, masks, preserve, relocatedAnswers} = item;
-    const {w, h, blockWidth, blockHeight, answerOutlines, answerCrops, subquestionCrops} =
-      redoProblemGeometry(sourcePages, item);
-    const labelHeight = redoLabelHeight + redoRateLineHeight * rateLines.length;
-    const blockTotalHeight = labelHeight + blockHeight;
-    const tooLarge = blockWidth > contentWidth + redoTolerance || blockTotalHeight > contentHeight + redoTolerance;
-    if (tooLarge && !fitOversized) {
-      oversized.push(item.sectionLabel);
-      continue;
-    }
-    const scale = tooLarge ? Math.min(contentWidth / blockWidth, contentHeight / blockTotalHeight) : 1;
-    const width = blockWidth * scale;
-    const height = blockTotalHeight * scale;
-    const nextRow = x + width > right + redoTolerance;
-    const candidateY = nextRow ? y + rowHeight + redoGap : y;
-    if (candidateY + height > bottom + redoTolerance) {
-      noSpace.push(item.sectionLabel);
-      continue;
-    }
-    if (nextRow) {
-      x = redoMargin;
-      y = candidateY;
-      rowHeight = 0;
-    }
-    if (tooLarge) reduced.push(item.sectionLabel);
 
+  const candidates = problems.flatMap(item => {
+    const geometry = redoProblemGeometry(sourcePages, item);
+    const labelHeight = redoLabelHeight + redoRateLineHeight * item.rateLines.length;
+    const blockHeight = labelHeight + geometry.blockHeight;
+    const widthScale = geometry.blockWidth > contentWidth + redoTolerance ? contentWidth / geometry.blockWidth : 1;
+    const tooTall = blockHeight * widthScale > contentHeight + redoTolerance;
+    if (tooTall && !fitOversized) {
+      oversized.push(item.sectionLabel);
+      return [];
+    }
+    const scale = tooTall ? contentHeight / blockHeight : widthScale;
+    return [{item, geometry, labelHeight, scale, width: geometry.blockWidth * scale, height: blockHeight * scale}];
+  });
+
+  function pack(ordered, place) {
+    let x = redoMargin;
+    let y = top;
+    let rowHeight = 0;
+    for (const candidate of ordered) {
+      if (x + candidate.width > right + redoTolerance) {
+        x = redoMargin;
+        y += rowHeight + redoGap;
+        rowHeight = 0;
+      }
+      if (y + candidate.height > bottom + redoTolerance) return false;
+      place?.(candidate, x, y);
+      x += candidate.width + redoGap;
+      rowHeight = Math.max(rowHeight, candidate.height);
+    }
+    return true;
+  }
+
+  const byNumber = (left, right) => left.item.number - right.item.number;
+  let selected = candidates.toSorted(byNumber);
+  if (!pack(selected)) {
+    selected = [];
+    // Keep earlier choices only if each trial fits in the same order it will be printed.
+    for (const candidate of candidates) {
+      const after = selected.findIndex(existing => byNumber(existing, candidate) > 0);
+      const index = after === -1 ? selected.length : after;
+      selected.splice(index, 0, candidate);
+      if (!pack(selected)) {
+        selected.splice(index, 1);
+        noSpace.push(candidate.item.sectionLabel);
+      }
+    }
+  }
+
+  const placements = [];
+  let missing = 0;
+  pack(selected, ({item, geometry, labelHeight, scale}, x, y) => {
+    const {problem, rateLines, masks, preserve, relocatedAnswers} = item;
+    const {w, h, blockWidth, answerOutlines, answerCrops, subquestionCrops} = geometry;
     const promptY = y + labelHeight;
     const positioned = bounds => ({...bounds, x: x + bounds.x, y: promptY + bounds.y});
+    if (scale < 1) reduced.push(item.sectionLabel);
     placements.push({
       problem, x, y: promptY, w, h, scale, rateLines, masks, preserve, relocatedAnswers, labelWidth: blockWidth,
       answerOutlines: answerOutlines.map(positioned), answerCrops: answerCrops.map(positioned),
       subquestionCrops: subquestionCrops.map(positioned),
     });
     missing += item.missing;
-    x += width + redoGap;
-    rowHeight = Math.max(rowHeight, height);
-  }
+  });
   return {placements, omitted: oversized.length + noSpace.length, oversized, noSpace, reduced, missing};
 }
 
@@ -1113,8 +1135,8 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
     drawing.restore();
   }
   if (redo.oversized?.length) {
-    warnings.push(redo.oversized.join("・") + "は単独でも原寸では裏面1ページに収まりません。"
-      + "「原寸で収まらない大問を縮小して載せる」を選ぶか、用紙サイズ・向きを変えてください。");
+    warnings.push(redo.oversized.join("・") + "は裏面1ページの高さに収まりません。"
+      + "「縦に収まらない大問も縮小して載せる」を選ぶか、用紙サイズ・向きを変えてください。");
   }
   if (redo.noSpace?.length) {
     warnings.push(redo.noSpace.join("・") + "は裏面の残りのスペースに収まりません。"
@@ -1275,8 +1297,10 @@ export function renderIndividual(ctx, sessionId) {
     modelQuestionIds: new Set(modelQuestions.map(question => question.id)),
     excludedPracticeByStudent: new Map(),
   };
+  const originalRedoOrder = redoSections.map(section => section.id);
   let redoOrder = "accuracy";
-  let redoPriorityIds = [];
+  let redoPriorityIds = [...originalRedoOrder];
+  let priorityDrag = null;
   let plan = [];
   let viewIndex = 0;
   let viewRevision = 0;
@@ -1365,45 +1389,27 @@ export function renderIndividual(ctx, sessionId) {
     refresh(null, true);
   });
   const redoSectionChoice = buttonChoices("解き直しの対象とする大問",
-    redoSections.map(({id, label}) => [id, label]), "data-alpha-redo-section", id => {
-      if (options.redoSectionIds.delete(id)) {
-        redoPriorityIds = redoPriorityIds.filter(priorityId => priorityId !== id);
-      } else {
-        options.redoSectionIds.add(id);
-      }
-      refresh(null, true);
-    });
-  const priorityButtons = redoSections.map(({id, label}) => ({
-    id, label,
-    button: action(label, () => {
-      redoPriorityIds = redoPriorityIds.includes(id)
-        ? redoPriorityIds.filter(priorityId => priorityId !== id)
-        : [...redoPriorityIds, id];
-      refresh(null, true);
-    }, {value: id, "data-alpha-redo-priority": id}),
-  }));
-  const resetPriority = action("優先順位をリセット", () => {
-    redoPriorityIds = [];
-    refresh(null, true);
-  });
-  const redoOrderChoice = buttonChoices("解き直しの選定方法",
-    [["accuracy", "正答率の高い順"], ["priority", "優先順位順"]], "data-alpha-redo-order", value => {
-      redoOrder = value;
-      refresh(null, true);
-    });
-  const prioritySettings = el("div", {class: "return-setting-details"},
-    el("p", {class: "muted"}, "先に載せたい大問を順に押します。もう一度押すと順位を外せます。"),
-    el("div", {class: "return-option-buttons", role: "group", "aria-label": "先に載せる大問"},
-      priorityButtons.map(({button}) => button)),
+    redoSections.map(({id, label}) => [id, label]), "data-alpha-redo-section",
+    id => selectRedoSection(id, !options.redoSectionIds.has(id)));
+  const accuracyTab = redoModeTab("accuracy", "正答率の高い順");
+  const priorityTab = redoModeTab("priority", "優先順位順");
+  const redoOrderTabs = el("div", {class: "return-redo-tabs", role: "tablist", "aria-label": "解き直しの選定方法"},
+    accuracyTab, priorityTab);
+  const accuracySettings = redoModePanel("accuracy", redoSectionChoice);
+  const priorityRows = new Map(redoSections.map(section => [section.id, priorityRow(section)]));
+  const priorityList = el("ol", {class: "return-redo-priority-list", role: "list", "aria-label": "大問の優先順位"},
+    redoPriorityIds.map(id => priorityRows.get(id).tile));
+  const resetPriority = action("優先順位をリセット", () => setPriorityOrder([...originalRedoOrder]));
+  const prioritySettings = redoModePanel("priority",
+    el("p", {class: "muted"}, "上の大問を優先します。右端のつまみや矢印で並べ替えられます。"),
+    priorityList,
     el("div", {class: "toolbar"}, resetPriority));
   const redoSettings = el("div", {class: "return-setting-details"},
-    redoSectionChoice,
+    redoOrderTabs, accuracySettings, prioritySettings,
     el("div", {class: "toolbar"},
       action("全大問を選択", () => selectRedoSections(true)),
       action("全大問を解除", () => selectRedoSections(false))),
-    redoOrderChoice,
-    prioritySettings,
-    checkChoice("原寸で収まらない大問を縮小して載せる", false, value => {
+    checkChoice("縦に収まらない大問も縮小して載せる", false, value => {
       options.redoFitOversized = value;
       refresh(null, true);
     }, {"data-alpha-redo-fit": ""}),
@@ -1415,7 +1421,7 @@ export function renderIndividual(ctx, sessionId) {
     backStatistic("クラス平均を載せる", "class-average", "redoClassAverage"),
     backStatistic("学年平均を載せる", "grade-average", "redoGradeAverage"),
     backStatistic("掲載する小問の正答率を載せる", "correct-rate", "redoCorrectRate"));
-  const redoHint = el("p", {class: "muted"}, "両面で出力します。解き直しは裏面1ページに収まる分を掲載します。");
+  const redoHint = el("p", {class: "muted"}, "幅は用紙に合わせ、裏面1ページに入る問題を番号順に載せます。");
   const practiceChoice = checkChoice("漢字練習を裏面に付ける", false, value => {
     options.practice = value;
     refresh(null, value);
@@ -1507,9 +1513,124 @@ export function renderIndividual(ctx, sessionId) {
     refresh();
   }
 
+  function redoModeTab(mode, text) {
+    function showMode(next) {
+      if (redoOrder !== next) {
+        redoOrder = next;
+        refresh(null, true);
+      }
+      (next === "accuracy" ? accuracyTab : priorityTab).focus({preventScroll: true});
+    }
+    return action(text, () => showMode(mode), {
+      id: "alpha-redo-order-" + mode, role: "tab", "data-alpha-redo-order": mode,
+      "aria-controls": "alpha-redo-order-" + mode + "-panel",
+      onkeydown(event) {
+        const {key} = event;
+        if (!["Home", "End", "ArrowLeft", "ArrowRight"].includes(key)) return;
+        event.preventDefault();
+        showMode(key === "Home" ? "accuracy" : key === "End" ? "priority"
+          : mode === "accuracy" ? "priority" : "accuracy");
+      },
+    });
+  }
+
+  function redoModePanel(mode, ...content) {
+    const tabId = "alpha-redo-order-" + mode;
+    return el("div", {id: tabId + "-panel", role: "tabpanel", "aria-labelledby": tabId,
+      class: "return-setting-details"}, ...content);
+  }
+
+  function priorityRow({id, label}) {
+    const selected = el("input", {type: "checkbox", onchange: event => selectRedoSection(id, event.target.checked)});
+    const up = action("↑", () => movePriority(id, redoPriorityIds.indexOf(id) - 1), {
+      "aria-label": label + "を一つ上へ", "data-alpha-redo-priority-move": "up",
+    });
+    const down = action("↓", () => movePriority(id, redoPriorityIds.indexOf(id) + 1), {
+      "aria-label": label + "を一つ下へ", "data-alpha-redo-priority-move": "down",
+    });
+    const handle = action("⠿", null, {
+      class: "return-redo-priority-handle", "aria-label": label + "を並べ替え",
+      "data-alpha-redo-priority-handle": id,
+      onpointerdown(event) {
+        if (event.button !== 0 || priorityDrag) return;
+        priorityDrag = {id, tile, pointerId: event.pointerId, startY: event.clientY};
+        handle.setPointerCapture(event.pointerId);
+      },
+      onpointermove: updatePriorityDrag,
+      onpointerup: event => finishPriorityDrag(event, true),
+      onpointercancel: event => finishPriorityDrag(event, false),
+      onlostpointercapture: event => finishPriorityDrag(event, false),
+      onkeydown(event) {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        movePriority(id, redoPriorityIds.indexOf(id) + (event.key === "ArrowUp" ? -1 : 1));
+      },
+    });
+    const tile = el("li", {class: "return-redo-priority-tile", "data-alpha-redo-priority-tile": id},
+      el("label", {class: "return-choice"}, selected, el("span", {}, label)),
+      el("div", {class: "return-redo-priority-actions"}, up, down, handle));
+    return {tile, selected, up, down, handle};
+  }
+
+  function updatePriorityDrag(event) {
+    const drag = priorityDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.started && Math.abs(event.clientY - drag.startY) < 5) return;
+    drag.started = true;
+    drag.tile.classList.add("is-dragging");
+    drag.target?.removeAttribute("data-drop-side");
+    const hit = priorityList.ownerDocument.elementFromPoint(event.clientX, event.clientY)
+      ?.closest("[data-alpha-redo-priority-tile]");
+    drag.target = hit && hit !== drag.tile && priorityList.contains(hit) ? hit : null;
+    if (!drag.target) return;
+    const bounds = drag.target.getBoundingClientRect();
+    drag.after = event.clientY >= bounds.top + bounds.height / 2;
+    drag.target.dataset.dropSide = drag.after ? "after" : "before";
+  }
+
+  function finishPriorityDrag(event, drop) {
+    const drag = priorityDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (drop) updatePriorityDrag(event);
+    priorityDrag = null;
+    drag.tile.classList.remove("is-dragging");
+    drag.target?.removeAttribute("data-drop-side");
+    if (!drop || !drag.target) return;
+    const from = redoPriorityIds.indexOf(drag.id);
+    const target = redoPriorityIds.indexOf(drag.target.dataset.alphaRedoPriorityTile);
+    const insertion = target + Number(drag.after);
+    movePriority(drag.id, insertion - Number(from < insertion));
+  }
+
+  function movePriority(id, index) {
+    const from = redoPriorityIds.indexOf(id);
+    if (from === index || index < 0 || index >= redoPriorityIds.length) return;
+    const next = [...redoPriorityIds];
+    next.splice(from, 1);
+    next.splice(index, 0, id);
+    setPriorityOrder(next);
+  }
+
+  function setPriorityOrder(next) {
+    const focused = priorityList.ownerDocument.activeElement;
+    const tile = focused?.closest("[data-alpha-redo-priority-tile]");
+    redoPriorityIds = next;
+    priorityList.replaceChildren(...next.map(id => priorityRows.get(id).tile));
+    refresh(null, true);
+    if (priorityList.contains(tile)) {
+      const control = focused.disabled ? priorityRows.get(tile.dataset.alphaRedoPriorityTile).handle : focused;
+      control.focus({preventScroll: true});
+    }
+  }
+
+  function selectRedoSection(id, selected) {
+    if (selected) options.redoSectionIds.add(id);
+    else options.redoSectionIds.delete(id);
+    refresh(null, true);
+  }
+
   function selectRedoSections(selected) {
-    options.redoSectionIds = new Set(selected ? redoSections.map(section => section.id) : []);
-    if (!selected) redoPriorityIds = [];
+    options.redoSectionIds = new Set(selected ? originalRedoOrder : []);
     refresh(null, true);
   }
 
@@ -1568,15 +1689,20 @@ export function renderIndividual(ctx, sessionId) {
     showChoiceState(paperChoice, new Set([options.paper]));
     showChoiceState(orientationChoice, new Set([options.orientation]));
     showChoiceState(redoSectionChoice, options.redoSectionIds);
-    showChoiceState(redoOrderChoice, new Set([redoOrder]));
-    prioritySettings.hidden = redoOrder !== "priority" || options.redoSectionIds.size === 0;
-    resetPriority.disabled = redoPriorityIds.length === 0;
-    for (const {id, label, button} of priorityButtons) {
-      const position = redoPriorityIds.indexOf(id);
-      button.hidden = !options.redoSectionIds.has(id);
-      button.setAttribute("aria-pressed", position >= 0);
-      button.textContent = position >= 0 ? (position + 1) + "位　" + label : label;
-    }
+    const usePriority = redoOrder === "priority";
+    accuracyTab.setAttribute("aria-selected", !usePriority);
+    accuracyTab.tabIndex = usePriority ? -1 : 0;
+    priorityTab.setAttribute("aria-selected", usePriority);
+    priorityTab.tabIndex = usePriority ? 0 : -1;
+    accuracySettings.hidden = usePriority;
+    prioritySettings.hidden = !usePriority;
+    resetPriority.disabled = redoPriorityIds.every((id, index) => id === originalRedoOrder[index]);
+    redoPriorityIds.forEach((id, index) => {
+      const {selected, up, down} = priorityRows.get(id);
+      selected.checked = options.redoSectionIds.has(id);
+      up.disabled = index === 0;
+      down.disabled = index === redoPriorityIds.length - 1;
+    });
     redoSettings.hidden = !redoMode;
     redoHint.hidden = !redoMode;
     redoScope.value = options.statsScope;

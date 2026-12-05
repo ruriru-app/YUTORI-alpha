@@ -463,13 +463,13 @@ test("redo fixes the return to B4 with a paired blank back for an all-correct st
   ]);
 });
 
-test("redo groups linked answer regions and ranks errors by the selected class or grade rate", async () => {
+test("class and grade correct rates choose different majors, with both outputs in original order", async () => {
   const {makeReturnPlan} = await moduleUnderTest();
   const pages = [paper(257, 364)];
   const redoProblems = [
-    {id: "first", label: "1", page: 0, x: .2, y: .1, w: .1, h: .1},
-    {id: "second", label: "2", page: 0, x: .2, y: .2, w: .1, h: .1},
-    {id: "third", label: "3", page: 0, x: .2, y: .3, w: .1, h: .1},
+    {id: "first", label: "1", page: 0, x: .2, y: .1, w: .5, h: .4},
+    {id: "second", label: "2", page: 0, x: .2, y: .2, w: .5, h: .4},
+    {id: "third", label: "3", page: 0, x: .2, y: .3, w: .5, h: .4},
   ];
   const regions = ["first", "first", "second", "third"].map((redoProblemId, index) =>
     ({id: "a"+index, kind: "answer", page: 0, redoProblemId}));
@@ -477,6 +477,7 @@ test("redo groups linked answer regions and ranks errors by the selected class o
   const a = {classId: "a", grade: "3", rows: [
     row("return", ["ng","ng","ng","ng"]),
     row("classmate", ["ok","ng","ok","ok"]),
+    row("classmate-2", ["ok","ng","ng","ok"]),
     row("absent", ["ok","ok","ng","ng"], {absent: true}),
     row("unconfirmed", ["ok","ok","ng","ng"], {confirmed: false}),
   ]};
@@ -488,16 +489,16 @@ test("redo groups linked answer regions and ranks errors by the selected class o
   const active = {template: {pages, regions: [regions[3], regions[1], regions[2], regions[0]], redoProblems}, cohorts: [a,b]};
   const order = statsScope => makeReturnPlan(active, {layout: "redo", statsScope, classId: "a"})[1].redo.placements
     .map(({problem}) => problem.id);
-  assert.deepEqual(order("class"), ["second","third","first"]);
-  assert.deepEqual(order("grade"), ["first","third","second"]);
+  assert.deepEqual(order("class"), ["second","third"]);
+  assert.deepEqual(order("grade"), ["first","third"]);
 });
 
-test("teacher redo priorities lead the automatic order without adding ineligible problems", async () => {
+test("teacher redo priorities choose what fits while printed majors remain in numerical order", async () => {
   const {makeReturnPlan} = await moduleUnderTest();
   const pages = [paper(420, 297)];
   const ids = ["first", "second", "third", "fourth", "unselected", "correct"];
   const redoProblems = ids.map((id, index) => ({
-    id, page:0, x:.03+index*.15, y:.15, w:.13, h:.08,
+    id, page:0, x:.2, y:.10+index*.08, w:.36, h:.40,
   }));
   const regions = redoProblems.map(({id, ...bounds}) => ({
     ...bounds, x:bounds.x+.01, y:bounds.y+.01, w:.03, h:.02,
@@ -512,12 +513,34 @@ test("teacher redo priorities lead the automatic order without adding ineligible
   ];
   const assessment = {template:{pages, regions, redoProblems}, cohorts:[{classId:"a", rows:[pupil, ...peers]}]};
   const options = {layout:"redo", orientation:"landscape", redoSectionIds:ids.filter(id => id !== "unselected")};
-  const order = redoPriorityIds => makeReturnPlan(assessment, {...options, redoPriorityIds})[1].redo.placements
+  const order = (redoPriorityIds, paper) => makeReturnPlan(assessment, {...options, redoPriorityIds, paper})[1].redo.placements
     .map(({problem}) => problem.id);
-  assert.deepEqual(order(), ["first", "third", "fourth", "second"]);
-  assert.deepEqual(order([]), ["first", "third", "fourth", "second"]);
-  assert.deepEqual(order(["correct", "removed", "second", "unselected", "fourth", "second"]),
-    ["second", "fourth", "first", "third"]);
+  assert.deepEqual(order(), ["first", "third"]);
+  assert.deepEqual(order([]), ["first", "third"]);
+  const priority = ["correct", "removed", "fourth", "unselected", "second", "fourth"];
+  assert.deepEqual(order(priority), ["second", "fourth"]);
+  assert.deepEqual(order(priority, "A3"), ["first", "second", "third", "fourth"]);
+});
+
+
+test("number-order repacking never displaces a higher-priority major already selected", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(420, 297)];
+  const sizes = [[150,50], [150,106], [30,15], [150,106]];
+  const redoProblems = sizes.map(([width, height], index) => ({
+    id:"p"+index, page:0, x:.1, y:.1, w:width/420, h:height/297,
+  }));
+  const regions = redoProblems.map(({id}) => ({id, kind:"answer", page:0, redoProblemId:id}));
+  const pupil = makeRow("return", Object.fromEntries(regions.map(({id}) => [id, "ng"])), {pages});
+  const active = {template:{pages, regions, redoProblems}, cohorts:[{classId:"a", rows:[pupil]}]};
+  const [, back] = makeReturnPlan(active, {layout:"redo", orientation:"landscape",
+    redoPriorityIds:["p1", "p3", "p0", "p2"]});
+
+  assert.equal(back.redo.omitted, 1);
+  assert.deepEqual(back.redo.noSpace, ["表の大問1"]);
+  assert.deepEqual(back.redo.placements.map(({problem, x, y, scale}) => [problem.id, x, y, scale]), [
+    ["p1",10,31,1], ["p2",165,31,1], ["p3",200,31,1],
+  ]);
 });
 
 
@@ -538,7 +561,7 @@ test("redo keeps crop dimensions and considers later problems when a higher-prio
   assert.deepEqual(back.redo.noSpace, ["表の大問4"]);
 });
 
-test("redo renders the unmarked, rotated original at physical scale and warns when a crop is too wide", async () => {
+test("redo keeps unmarked rotated crops at actual size unless their width requires automatic reduction", async () => {
   const {makeReturnPlan, renderReturnPage} = await moduleUnderTest();
   const original = {...paper(297,420), rotation: 90, id: "original"};
   const redoProblems = [
@@ -551,19 +574,23 @@ test("redo renders the unmarked, rotated original at physical scale and warns wh
   const descriptor = makeReturnPlan(active, {layout: "redo"})[1];
   const crops = [];
   const drawn = [];
-  const drawing = {save() {}, restore() {}, fillRect() {}, fillText() {}, scale() {}, strokeRect() {},
-    drawImage(crop, ...bounds) { drawn.push([crop, ...bounds]); }};
+  const drawing = {save() {}, restore() {}, fillRect() {}, fillText() {}, scale() {}, translate() {}, strokeRect() {},
+    drawImage(crop, ...bounds) { drawn.push([crop.id, ...bounds]); }};
   const priorDocument = globalThis.document;
   globalThis.document = {createElement: () => ({getContext: () => drawing})};
   try {
-    const crop = {width: 210, height: 74};
     const {canvas, warnings} = await renderReturnPage({
-      media: {crop(source, problem) { crops.push([source, problem]); return crop; }},
+      media: {crop(source, problem) {
+        crops.push([source, problem]); return {id:problem.id, width:210, height:74};
+      }},
     }, active, descriptor);
     assert.deepEqual([canvas.width, canvas.height], [2912, 2056]);
-    assert.deepEqual(crops, [[original, redoProblems[0]]]);
-    assert.deepEqual(drawn, [[crop, 10, 31, 210, 74.25]]);
-    assert.match(warnings[0], /表の大問2.*原寸では裏面1ページに収まりません/);
+    assert.deepEqual(crops, redoProblems.map(problem => [original, problem]));
+    assert.deepEqual(drawn[0], ["p1", 10, 31, 210, 74.25]);
+    assert.deepEqual(drawn[1].slice(0, 4), ["p2", 10, 115.25, 420]);
+    assert.ok(Math.abs(drawn[1][4] - 29.7) < .000001);
+    assert.deepEqual(descriptor.redo.placements.map(({scale}) => scale), [1, 344/420]);
+    assert.match(warnings[0], /表の大問2.*縮小しました/);
   } finally {
     globalThis.document = priorDocument;
   }
@@ -1021,7 +1048,32 @@ test("selecting redo sections filters the reverse while retaining paired paper a
   assert.match(averagesOnly[1].redo.averages[0], /クラス平均.*合計 0点/);
 });
 
-test("an oversized written problem can be reduced only when requested, while later items still fit", async () => {
+test("width fitting includes the widest registered small problem or separate answer crop", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(420, 297)];
+  const problem = {id:"major", page:0, x:.05, y:.1, w:.2, h:.12, subquestions:[
+    {id:"large", label:"小問1", x:.05, y:.3, w:.8, h:.12},
+    {id:"fallback", label:"小問2"},
+  ]};
+  const regions = [
+    {id:"a", redoSubquestionId:"large", x:.1, y:.34, w:.25, h:.04},
+    {id:"b", redoSubquestionId:"fallback", x:.025, y:.65, w:.94, h:.06},
+  ].map(region => ({...region, kind:"answer", page:0, redoProblemId:"major", points:2}));
+  const pupils = [makeRow("small", {a:"ng", b:"ok"}, {pages}), makeRow("answer", {a:"ng", b:"ng"}, {pages})];
+  const active = {template:{pages, regions, redoProblems:[problem]}, cohorts:[{classId:"c", rows:pupils}]};
+  const plans = makeReturnPlan(active, {layout:"redo", paper:"A4", orientation:"landscape"})
+    .filter(page => page.side === 2).map(page => page.redo);
+  assert.deepEqual(plans.map(({oversized, reduced}) => [oversized, reduced]), [
+    [[], ["表の大問1"]], [[], ["表の大問1"]],
+  ]);
+  const [smallOnly, withAnswer] = plans.map(({placements}) => placements[0]);
+  assert.ok(Math.abs(smallOnly.scale * smallOnly.subquestionCrops[0].w - 277) < .000001);
+  assert.ok(Math.abs(withAnswer.scale * withAnswer.answerCrops[0].w - 277) < .000001);
+  assert.ok(withAnswer.scale < smallOnly.scale);
+});
+
+
+test("wide written problems fit automatically but reducing excess height is optional", async () => {
   const {makeReturnPlan} = await moduleUnderTest();
   const pages = [paper(420, 297), paper(420, 297)];
   const redoProblems = [
@@ -1037,22 +1089,24 @@ test("an oversized written problem can be reduced only when requested, while lat
   const output = settings => makeReturnPlan(active, {...options, ...settings})[1].redo;
 
   const original = output({});
-  assert.deepEqual(original.oversized, ["裏の大問2"]);
-  assert.deepEqual(original.placements.map(({problem}) => problem.id), ["later"]);
-
-  const fitted = output({redoFitOversized:true});
-  assert.equal(fitted.omitted, 0);
-  assert.deepEqual(fitted.placements.map(({problem, scale}) => [problem.id, scale]), [
+  assert.deepEqual(original.oversized, []);
+  assert.equal(original.omitted, 0);
+  assert.deepEqual(original.placements.map(({problem, scale}) => [problem.id, scale]), [
     ["written", 277/300], ["later", 1],
   ]);
-  assert.deepEqual(fitted.reduced, ["裏の大問2"]);
+  assert.deepEqual(original.reduced, ["裏の大問2"]);
+  assert.deepEqual(output({redoFitOversized:true}), original);
 
   const larger = output({paper:"B4", redoFitOversized:true});
   assert.equal(larger.placements[0].scale, 1);
   assert.equal(larger.placements[0].w, 300);
 
   const taller = {...active, template:{...active.template, redoProblems:redoProblems.map(problem =>
-    problem.id === "written" ? {...problem, w:220/420, h:220/297} : problem)}};
+    problem.id === "written" ? {...problem, h:220/297} : problem)}};
+  const unscaledTall = makeReturnPlan(taller, options)[1].redo;
+  assert.deepEqual(unscaledTall.oversized, ["裏の大問2"]);
+  assert.deepEqual(unscaledTall.placements.map(({problem}) => problem.id), ["later"]);
+
   const scaledTall = makeReturnPlan(taller, {...options, redoSectionIds:["written"], redoFitOversized:true})[1].redo.placements[0];
   assert.ok(Math.abs(scaledTall.scale - 174/225) < .000001);
 });
