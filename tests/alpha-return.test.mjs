@@ -102,6 +102,7 @@ test("statistics count partial marks in the question denominator and real zero i
   assert.deepEqual(emptyStats, {
     correctRates: {q1: null, q2: null},
     averages: {"知識・技能": null, "思考・判断": null},
+    totalAverage: null,
   });
 });
 
@@ -535,5 +536,129 @@ test("redo renders the unmarked, rotated original at physical scale and warns wh
     assert.match(warnings[0], /裏面に収まりきらない問題が 1 問/);
   } finally {
     globalThis.document = priorDocument;
+  }
+});
+
+test("redo can print A4 with both averages and one scoped rate per printed small question", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const regions = template.regions.map((r, index) => ({...r, redoProblemId: "p"+index, redoSubquestionId: "s"+index}));
+  const active = {...session, template: {...template, regions, redoProblems: [
+    {id: "p0", label: "表の大問1", page: 0, x: .1, y: .1, w: .3, h: .12,
+      subquestions: [{id: "s0", label: "小問1"}]},
+    {id: "p1", label: "裏の大問2", page: 1, x: .1, y: .1, w: .2, h: .12,
+      subquestions: [{id: "s1", label: "小問1"}]},
+  ]}};
+  const options = {layout: "redo", redoPaper: "A4", statsScope: "grade",
+    redoClassAverage: true, redoGradeAverage: true, redoCorrectRate: true};
+  const pages = makeReturnPlan(active, options);
+  const back = pages.find(page => page.row === mixed && page.side === 2);
+  assert.equal(back.kind, "redo");
+  assert.deepEqual([back.widthMm, back.heightMm], [210, 297]);
+  assert.equal(back.redo.placements[0].w, .3 * 257);
+  assert.deepEqual(back.redo.placements[0].rateLines, ["小問1 50%"]);
+  assert.match(back.redo.averages[0], /クラス平均.*合計 1\.3点/);
+  assert.match(back.redo.averages[1], /学年平均.*合計 4\.2点/);
+  const allCorrect = pages.find(page => page.row === full && page.side === 2);
+  assert.equal(allCorrect.kind, "redo");
+  assert.equal(allCorrect.redo.placements.length, 0);
+  assert.match(allCorrect.redo.averages[0], /クラス平均.*合計 10点/);
+  const unprinted = makeReturnPlan(active, {layout: "redo", statsScope: "grade", redoCorrectRate: true});
+  assert.equal(unprinted.find(page => page.row === full && page.side === 2).kind, "blank");
+});
+
+test("redo outlines contained answers and appends only linked original answer crops as one group", async () => {
+  const {makeReturnPlan, renderReturnPage} = await moduleUnderTest();
+  const front = {...paper(400, 300), id:"original-front"};
+  const reverse = {...paper(200, 300), id:"original-reverse", rotation:90};
+  const pages = [front, reverse];
+  const redoProblems = [
+    {id:"p1", label:"小問1", page:0, x:.1, y:.1, w:.25, h:.2},
+    {id:"p2", label:"小問2", page:0, x:.1, y:.4, w:.65, h:.14},
+    {id:"p3", label:"小問3", page:0, x:.1, y:.7, w:.1, h:.1},
+  ];
+  const regions = [
+    {id:"inside", kind:"answer", redoProblemId:"p1", page:0, x:.125, y:.12, w:.1, h:.1},
+    {id:"outside", kind:"answer", redoProblemId:"p1", page:0, x:.55, y:.2, w:.05, h:.1},
+    {id:"over-page", kind:"answer", redoProblemId:"p1", page:1, x:.2, y:.2, w:.1, h:.1},
+    {id:"invalid", kind:"answer", redoProblemId:"p1", page:1, x:.95, y:.2, w:.1, h:.1},
+    {id:"neighbor", kind:"answer", page:0, x:.38, y:.24, w:.1, h:.1},
+    {id:"too-tall", kind:"answer", redoProblemId:"p2", page:1, x:.1, y:.1, w:.3, h:.7},
+    {id:"smaller", kind:"answer", redoProblemId:"p3", page:0, x:.12, y:.72, w:.02, h:.02},
+  ];
+  const pupil = {...makeRow("pupil", Object.fromEntries(regions.map(({id}) => [id, "ng"])),
+    {pages:pages.map(page => ({...page, id:"marked-" + page.id}))}), no:7, name:"児童"};
+  const session = {template:{pages, regions, redoProblems}, cohorts:[{classId:"group", name:"3組", rows:[pupil]}]};
+  const plan = makeReturnPlan(session, {layout:"redo", orientation:"landscape"});
+  assert.equal(plan.length, 2);
+  const back = plan[1];
+  assert.deepEqual(back.redo.placements.map(({problem}) => problem.id), ["p1"]);
+  assert.equal(back.redo.omitted, 2);
+
+  const crops = [];
+  const images = [];
+  const outlines = [];
+  const text = [];
+  const drawing = {
+    save() {}, restore() {}, scale() {}, fillRect() {},
+    fillText(...args) { text.push(args); },
+    strokeRect(...bounds) { outlines.push(bounds); },
+    drawImage(canvas, ...bounds) { images.push([canvas.id, ...bounds]); },
+  };
+  const original = globalThis.document;
+  globalThis.document = {createElement:() => ({getContext:() => drawing})};
+  try {
+    await renderReturnPage({media:{crop(page, rect) {
+      crops.push([page.id, rect.id]);
+      return {id:rect.id, width:60, height:40};
+    }}}, session, back);
+  } finally {
+    globalThis.document = original;
+  }
+
+  assert.deepEqual(crops, [["original-front", "p1"], ["original-front", "outside"], ["original-reverse", "over-page"]]);
+  assert.deepEqual(images[0], ["p1", 10, 31, 100, 60]);
+  const [outside, otherPage] = images.slice(1);
+  assert.deepEqual(outside.slice(3), [20, 30]);
+  assert.deepEqual(otherPage.slice(3), [30, 20]);
+  assert.ok(outside[2] > 91 && outside[2] < 96);
+  assert.equal(otherPage[2], outside[2]);
+  assert.ok(otherPage[1] > outside[1] + 20);
+  assert.deepEqual(outlines[0].map(n => Math.round(n * 100) / 100), [20, 37, 40, 30]);
+  assert.deepEqual(outlines.slice(1), [outside.slice(1), otherPage.slice(1)]);
+
+  const titles = text.filter(([label]) => ["解き直し", "▢に解き直しをしましょう", "3組　7番　児童"].includes(label));
+  assert.equal(titles.length, 3);
+  assert.ok(titles.every(([, , y]) => y === titles[0][2]));
+  assert.ok(titles[0][1] + titles[0][3] < titles[1][1]);
+  assert.ok(titles[1][1] + titles[1][3] < titles[2][1] - titles[2][3]);
+});
+
+test("an A4 statistics-only redo back keeps the name and heading without a writing instruction", async () => {
+  const {renderReturnPage} = await moduleUnderTest();
+  const text = [];
+  const drawing = {
+    save() {}, restore() {}, scale() {}, fillRect() {},
+    fillText(value, x, y, width) { text.push({value, x, y, width, align:this.textAlign}); },
+  };
+  const original = globalThis.document;
+  globalThis.document = {createElement:() => ({getContext:() => drawing})};
+  const session = {template:{pages:[]}};
+  const descriptor = {kind:"redo", widthMm:210, heightMm:297, row:{no:17, name:"長い氏名が右側に入ります"},
+    cohort:{name:"6年1組"}, redo:{placements:[], omitted:0, averages:["クラス平均 9.1点", "学年平均 9.5点"]}};
+  try {
+    await renderReturnPage({}, session, descriptor);
+    assert.deepEqual(text.map(({value}) => value), ["解き直し", "6年1組　17番　長い氏名が右側に入ります", "クラス平均 9.1点", "学年平均 9.5点"]);
+    assert.deepEqual(text.slice(2).map(({y}) => y), [17, 21]);
+
+    text.length = 0;
+    await renderReturnPage({}, session, {...descriptor, redo:{...descriptor.redo, omitted:1}});
+    const [heading, instruction, identity] = text;
+    assert.equal(instruction.value, "▢に解き直しをしましょう");
+    assert.equal(identity.align, "right");
+    assert.equal(identity.x, 200);
+    assert.deepEqual([instruction.y, identity.y], [heading.y, heading.y]);
+    assert.ok(heading.x + heading.width < instruction.x && instruction.x + instruction.width < identity.x - identity.width);
+  } finally {
+    globalThis.document = original;
   }
 });

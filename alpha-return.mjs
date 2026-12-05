@@ -84,47 +84,143 @@ function assessedMark(row, question) {
   return row.grades?.[question.id]?.mark;
 }
 
-function rankedRedoProblems(problems, session, cohort, scope) {
-  const rows = assessmentRows(session, cohort, scope);
-  return problems.map(item => {
-    let correct = 0;
-    let assessed = 0;
-    for (const row of rows) {
-      const marks = item.questions.map(question => assessedMark(row, question));
-      if (!marks.every(mark => resultMarks.has(mark))) continue;
-      assessed += 1;
-      if (marks.every(mark => mark === "ok")) correct += 1;
+function groupedCorrectRate(questions, rows) {
+  let correct = 0;
+  let assessed = 0;
+  for (const row of rows) {
+    const marks = questions.map(question => assessedMark(row, question));
+    if (!marks.every(mark => resultMarks.has(mark))) continue;
+    assessed += 1;
+    if (marks.every(mark => mark === "ok")) correct += 1;
+  }
+  return assessed ? 100 * correct / assessed : null;
+}
+
+function redoRateLines(item, stats, rows, widthMm) {
+  const slots = new Map();
+  for (const question of item.questions) {
+    const key = question.redoSubquestionId || question.id;
+    if (!slots.has(key)) slots.set(key, []);
+    slots.get(key).push(question);
+  }
+  const labels = [...slots.entries()].map(([key, questions], index) => {
+    const label = item.problem.subquestions?.find(slot => slot.id === key)?.label || "小問" + (index + 1);
+    const rate = questions.length === 1 ? stats.correctRates[questions[0].id] : groupedCorrectRate(questions, rows);
+    return label + " " + displayStatistic(rate, "%");
+  });
+  const lines = [];
+  let line = "";
+  for (const label of labels) {
+    const next = line ? line + "　" + label : label;
+    if (line && next.length * 2.6 > widthMm) {
+      lines.push(line);
+      line = label;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function redoClassPlan(problems, session, cohort, options) {
+  const {statsScope, redoCorrectRate, redoClassAverage, redoGradeAverage} = options;
+  const rows = assessmentRows(session, cohort, statsScope);
+  const classStats = redoClassAverage || (redoCorrectRate && statsScope !== "grade") ? returnStatistics(session, cohort, "class") : null;
+  const gradeStats = redoGradeAverage || (redoCorrectRate && statsScope === "grade") ? returnStatistics(session, cohort, "grade") : null;
+  const stats = statsScope === "grade" ? gradeStats : classStats;
+  const averages = [];
+  function addAverage(label, values) {
+    const pieces = ["合計 " + displayStatistic(values.totalAverage, "点")];
+    for (const [criterion, average] of Object.entries(values.averages)) {
+      if (criterion) pieces.push(criterion + " " + displayStatistic(average, "点"));
     }
-    return {...item, rate: assessed ? correct / assessed : -1};
+    averages.push([label, ...pieces].join("　"));
+  }
+  if (redoClassAverage) addAverage("クラス平均", classStats);
+  if (redoGradeAverage) addAverage("学年平均", gradeStats);
+
+  const ranked = problems.map(item => {
+    const width = item.problem.w * pageSize(session.template.pages[item.problem.page]).mmWidth;
+    return {...item, rate: groupedCorrectRate(item.questions, rows) ?? -1,
+      rateLines: redoCorrectRate ? redoRateLines(item, stats, rows, width) : []};
   }).sort((left, right) => right.rate - left.rate);
+  return {ranked, averages};
 }
 
 const redoMargin = 10;
 const redoLabelHeight = 5;
+const redoRateLineHeight = 4;
 const redoGap = 5;
+const redoAnswerGap = 2.5;
+const redoTolerance = 1e-7;
+
+function redoProblemGeometry(sourcePages, problem, questions, hasRateLines) {
+  const size = pageSize(sourcePages[problem.page]);
+  const w = problem.w * size.mmWidth;
+  const h = problem.h * size.mmHeight;
+  const answerOutlines = [];
+  const separate = [];
+  for (const answer of questions) {
+    if (answer.kind !== "answer" || !validPageRect(sourcePages, answer)) continue;
+    const {mmWidth, mmHeight} = pageSize(sourcePages[answer.page]);
+    const bounds = {w: answer.w * mmWidth, h: answer.h * mmHeight};
+    const contained = answer.page === problem.page
+      && answer.x >= problem.x - redoTolerance && answer.y >= problem.y - redoTolerance
+      && answer.x + answer.w <= problem.x + problem.w + redoTolerance
+      && answer.y + answer.h <= problem.y + problem.h + redoTolerance;
+    if (contained) {
+      answerOutlines.push({...bounds, x: (answer.x - problem.x) * mmWidth, y: (answer.y - problem.y) * mmHeight});
+    } else {
+      separate.push({...bounds, region: answer});
+    }
+  }
+
+  const blockWidth = Math.max(w, hasRateLines ? 46 : 0, ...separate.map(answer => answer.w));
+  let x = 0;
+  let y = h + (separate.length ? redoAnswerGap : 0);
+  let rowHeight = 0;
+  const answerCrops = separate.map(answer => {
+    if (x > 0 && x + answer.w > blockWidth + redoTolerance) {
+      x = 0;
+      y += rowHeight + redoAnswerGap;
+      rowHeight = 0;
+    }
+    const position = {...answer, x, y};
+    x += answer.w + redoAnswerGap;
+    rowHeight = Math.max(rowHeight, answer.h);
+    return position;
+  });
+
+  return {w, h, blockWidth, blockHeight: y + rowHeight, answerOutlines, answerCrops};
+}
 
 function redoLayout(widthMm, heightMm, sourcePages, problems) {
   const right = widthMm - redoMargin;
   const bottom = heightMm - redoMargin;
   const placements = [];
   let x = redoMargin;
-  let y = redoMargin + 16 + redoLabelHeight;
+  let y = redoMargin + 16;
   let rowHeight = 0;
-  for (const {problem} of problems) {
-    const page = sourcePages[problem.page];
-    const size = pageSize(page);
-    const w = problem.w * size.mmWidth;
-    const h = problem.h * size.mmHeight;
-    if (w > right - redoMargin) break;
-    if (x + w > right) {
+  for (const {problem, questions = [], rateLines = []} of problems) {
+    const {w, h, blockWidth, blockHeight, answerOutlines, answerCrops} =
+      redoProblemGeometry(sourcePages, problem, questions, rateLines.length > 0);
+    const labelHeight = redoLabelHeight + redoRateLineHeight * rateLines.length;
+    const height = labelHeight + blockHeight;
+    if (blockWidth > right - redoMargin + redoTolerance) break;
+    if (x + blockWidth > right + redoTolerance) {
       x = redoMargin;
-      y += rowHeight + redoLabelHeight + redoGap;
+      y += rowHeight + redoGap;
       rowHeight = 0;
     }
-    if (y + h > bottom) break;
-    placements.push({problem, x, y, w, h});
-    x += w + redoGap;
-    rowHeight = Math.max(rowHeight, h);
+    if (y + height > bottom + redoTolerance) break;
+
+    const promptY = y + labelHeight;
+    const positioned = bounds => ({...bounds, x: x + bounds.x, y: promptY + bounds.y});
+    placements.push({
+      problem, x, y: promptY, w, h, rateLines, labelWidth: blockWidth,
+      answerOutlines: answerOutlines.map(positioned), answerCrops: answerCrops.map(positioned),
+    });
+    x += blockWidth + redoGap;
+    rowHeight = Math.max(rowHeight, height);
   }
   return {placements, omitted: problems.length - placements.length};
 }
@@ -136,7 +232,7 @@ export function makeReturnPlan(session, options = {}) {
   const redo = redoProblems.length > 0;
   const practice = !redo && Boolean(options.practice) && sourcePages.length <= 2;
   const groupSize = redo || practice || options.layout === "two-up" ? 2 : 1;
-  const pageOptions = redo ? {...options, paper: "B4"} : options;
+  const pageOptions = redo ? {...options, paper: options.redoPaper === "A4" ? "A4" : "B4"} : options;
   const rankedByClass = new Map();
   const groups = [];
   for (let start = 0; start < sourcePages.length; start += groupSize) {
@@ -153,14 +249,14 @@ export function makeReturnPlan(session, options = {}) {
     if (redo) {
       const {cohort, row} = student;
       if (!rankedByClass.has(cohort)) {
-        rankedByClass.set(cohort, rankedRedoProblems(redoProblems, session, cohort, options.statsScope));
+        rankedByClass.set(cohort, redoClassPlan(redoProblems, session, cohort, options));
       }
-      const items = rankedByClass.get(cohort).filter(({questions}) =>
-        questions.some(question => assessedMark(row, question) === "ng"));
+      const {ranked, averages} = rankedByClass.get(cohort);
+      const items = ranked.filter(({questions}) => questions.some(question => assessedMark(row, question) === "ng"));
       const {widthMm, heightMm} = plan[0];
       plan.push({
-        ...student, kind: items.length ? "redo" : "blank", pages: [], side: 2, widthMm, heightMm,
-        redo: redoLayout(widthMm, heightMm, sourcePages, items),
+        ...student, kind: items.length || averages.length ? "redo" : "blank", pages: [], side: 2, widthMm, heightMm,
+        redo: {...redoLayout(widthMm, heightMm, sourcePages, items), averages},
       });
     } else if (practice) {
       const items = practiceItems(session.template, student.row, {
@@ -216,7 +312,8 @@ export function returnStatistics(session, cohort, scope = "class", region = {}) 
       total + (criterion ? result.byCriterion[criterion]?.points ?? 0 : result.points), 0);
     return [criterion, results.length ? sum / results.length : null];
   }));
-  return {correctRates, averages};
+  const totalAverage = results.length ? results.reduce((sum, result) => sum + result.points, 0) / results.length : null;
+  return {correctRates, averages, totalAverage};
 }
 
 export function fitImage(imageWidth, imageHeight, slot) {
@@ -694,25 +791,62 @@ function selectedRegion(template, kind, id) {
 
 async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
   const {row, cohort, widthMm, heightMm, redo} = descriptor;
+  const right = widthMm - redoMargin;
+  const contentWidth = right - redoMargin;
+  const titleWidth = Math.min(31, contentWidth * .23);
+  const nameWidth = contentWidth * .43;
+  const headerGap = 3.5;
+  const headingY = redoMargin + 3.3;
+  const instructionX = redoMargin + titleWidth + headerGap;
+  const maxEdge = Math.max(canvas.width, canvas.height);
   drawing.save();
-  drawing.scale(canvas.width / widthMm, canvas.height / heightMm);
-  drawing.fillStyle = "#222c33";
-  drawing.textBaseline = "top";
-  drawing.font = "700 5.2px " + printFont;
-  drawing.fillText("解き直し", redoMargin, redoMargin, widthMm - redoMargin * 2);
-  drawing.font = "3.35px " + printFont;
-  drawing.fillText(groupLabel(cohort, row), redoMargin, redoMargin + 8, widthMm - redoMargin * 2);
+
+  async function drawOriginalCrop(region, {x, y, w, h}) {
+    const crop = await ctx.media.crop(template.pages[region.page], region, {maxEdge});
+    try {
+      drawing.drawImage(crop, x, y, w, h);
+    } finally {
+      crop.width = 1;
+      crop.height = 1;
+    }
+  }
 
   try {
-    for (const {problem, x, y, w, h} of redo.placements) {
-      const source = template.pages[problem.page];
-      const crop = await ctx.media.crop(source, problem, {maxEdge: Math.max(canvas.width, canvas.height)});
-      try {
-        drawing.fillText(problem.label || "問題", x, y - redoLabelHeight, w);
-        drawing.drawImage(crop, x, y, w, h);
-      } finally {
-        crop.width = 1;
-        crop.height = 1;
+    drawing.scale(canvas.width / widthMm, canvas.height / heightMm);
+    drawing.fillStyle = "#222c33";
+    drawing.strokeStyle = "#273039";
+    drawing.lineWidth = .24;
+    drawing.textAlign = "left";
+    drawing.textBaseline = "middle";
+    drawing.font = "700 6.5px " + printFont;
+    drawing.fillText("解き直し", redoMargin, headingY, titleWidth);
+    if (redo.placements.length || redo.omitted) {
+      drawing.font = "3.6px " + printFont;
+      drawing.fillText("▢に解き直しをしましょう", instructionX, headingY, right - nameWidth - headerGap - instructionX);
+    }
+    drawing.textAlign = "right";
+    drawing.font = "600 4.15px " + printFont;
+    drawing.fillText(groupLabel(cohort, row), right, headingY, nameWidth);
+    drawing.textAlign = "left";
+    drawing.textBaseline = "top";
+    drawing.font = "3.35px " + printFont;
+    (redo.averages ?? []).slice(0, 2).forEach((line, index) =>
+      drawing.fillText(line, redoMargin, 17 + index * 4, contentWidth));
+
+    for (const placement of redo.placements) {
+      const {problem, x, y, w, labelWidth = w, rateLines = [], answerOutlines = [], answerCrops = []} = placement;
+      const labelY = y - redoLabelHeight - redoRateLineHeight * rateLines.length;
+      drawing.font = "600 3.35px " + printFont;
+      drawing.fillText(problem.label || "問題", x, labelY, labelWidth);
+      drawing.font = "3.1px " + printFont;
+      rateLines.forEach((line, index) =>
+        drawing.fillText(line, x, labelY + redoLabelHeight + index * redoRateLineHeight, labelWidth));
+
+      await drawOriginalCrop(problem, placement);
+      for (const outline of answerOutlines) drawing.strokeRect(outline.x, outline.y, outline.w, outline.h);
+      for (const answer of answerCrops) {
+        await drawOriginalCrop(answer.region, answer);
+        drawing.strokeRect(answer.x, answer.y, answer.w, answer.h);
       }
     }
   } finally {
@@ -862,7 +996,7 @@ export function renderIndividual(ctx, sessionId) {
   const canRedo = template.pages.length <= 2 && redoProblemsFor(template).length > 0;
   const classes = (session.cohorts ?? []).filter(cohort => eligible.some(student => student.cohort === cohort));
   const options = {
-    layout: "duplex", paper: "original", orientation: "original", statsScope: "class",
+    layout: "duplex", paper: "original", redoPaper: "B4", orientation: "original", statsScope: "class",
     practiceDirection: "vertical", practiceModels: new Map(),
     studentKeys: new Set(eligible.map(student => student.key)),
     modelQuestionIds: new Set(modelQuestions.map(question => question.id)),
@@ -953,8 +1087,17 @@ export function renderIndividual(ctx, sessionId) {
     options.statsScope = value;
     refresh(null, true);
   });
-  const redoSettings = field("解き直しの正答率の範囲", redoScope);
-  const redoHint = el("p", {class: "muted"}, "B4両面で出力します。表面の答案が小さい場合は、用紙の向きを変えて見比べられます。");
+  const redoSettings = el("div", {class: "return-setting-details"},
+    field("解き直しの正答率の範囲", redoScope),
+    backStatistic("クラス平均を載せる", "class-average", "redoClassAverage"),
+    backStatistic("学年平均を載せる", "grade-average", "redoGradeAverage"),
+    backStatistic("掲載する小問の正答率を載せる", "correct-rate", "redoCorrectRate"));
+  const normalPaper = field("用紙サイズ", paperChoice);
+  const redoPaper = field("用紙サイズ", selectControl([["B4", "B4"], ["A4", "A4"]], value => {
+    options.redoPaper = value;
+    refresh();
+  }, {"data-alpha-redo-paper": ""}));
+  const redoHint = el("p", {class: "muted"}, "両面で出力します。解き直しは原寸で裏面1ページに収まる分を掲載します。");
   const practiceChoice = checkChoice("漢字練習を裏面に付ける", false, value => {
     options.practice = value;
     refresh(null, value);
@@ -967,7 +1110,7 @@ export function renderIndividual(ctx, sessionId) {
       studentList),
     el("section", {class: "return-setting"},
       el("h2", {}, "用紙と面付け"),
-      field("用紙サイズ", paperChoice),
+      normalPaper, redoPaper,
       field("用紙の向き", selectControl([["original", "原本と同じ"], ["portrait", "縦"], ["landscape", "横"]], value => {
         options.orientation = value;
         refresh();
@@ -1013,14 +1156,21 @@ export function renderIndividual(ctx, sessionId) {
   const modelDetails = optionsForm.querySelector("[data-return-model]");
   const statsDetails = optionsForm.querySelector("[data-return-stats]");
 
-  function checkChoice(name, checked, change) {
+  function checkChoice(name, checked, change, attrs = {}) {
     return el("label", {class: "return-choice"},
-      el("input", {type: "checkbox", checked, onchange: event => change(event.target.checked)}),
+      el("input", {type: "checkbox", checked, onchange: event => change(event.target.checked), ...attrs}),
       el("span", {}, name));
   }
 
-  function selectControl(choices, change) {
-    return el("select", {onchange: event => change(event.target.value)},
+  function backStatistic(label, type, key) {
+    return checkChoice(label, false, value => {
+      options[key] = value;
+      refresh(null, true);
+    }, {"data-alpha-redo-stat": type});
+  }
+
+  function selectControl(choices, change, attrs = {}) {
+    return el("select", {onchange: event => change(event.target.value), ...attrs},
       choices.map(([value, label]) => el("option", {value}, label)));
   }
 
@@ -1076,8 +1226,9 @@ export function renderIndividual(ctx, sessionId) {
     viewIndex = settingsPage ?? previousSide ?? studentPages[0] ?? 0;
     const redoMode = options.layout === "redo";
     layoutChoice.disabled = Boolean(options.practice);
-    paperChoice.disabled = redoMode;
-    paperChoice.value = redoMode ? "B4" : options.paper;
+    normalPaper.hidden = redoMode;
+    redoPaper.hidden = !redoMode;
+    paperChoice.value = options.paper;
     redoSettings.hidden = !redoMode;
     redoHint.hidden = !redoMode;
     redoScope.value = options.statsScope;
