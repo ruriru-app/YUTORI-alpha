@@ -315,7 +315,17 @@ button.grade-card-comments {
 .grade-annotation-options {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .7rem;min-width:0}
 .grade-paper-options label,.grade-note label,.grade-paper-text-editor label {display:inline-flex;align-items:center;gap:.35rem;font-size:.83rem}
 .grade-paper-options select,.grade-note select,.grade-paper-text-editor select {min-height:2rem;padding:.3rem .36rem;font-size:.83rem}
-.grade-paper-options [data-alpha-annotation-stamp] {width:min(29rem,62vw)}
+.grade-stamp-options {
+  align-items:flex-start;gap:.35rem;max-height:clamp(4rem,20dvh,11rem);
+  overflow:auto;overscroll-behavior:contain;padding:.2rem;
+}
+.grade-stamp-options button {
+  max-width:100%;min-height:2.15rem;padding:.35rem .6rem;
+  overflow-wrap:anywhere;text-align:start;font-size:.86rem;
+}
+.grade-stamp-options button[aria-pressed="true"] {
+  border-color:var(--accent-dark);background:var(--accent-light);color:var(--accent-dark);
+}
 .grade-dialog-content {grid-template: minmax(0,1fr) / minmax(0,1fr);gap:0;min-height:0}
 .grade-dialog-content:has(> .grade-paper-notes:not([hidden])) {grid-template-columns:minmax(0,1fr) minmax(13rem,23%)}
 .grade-paper-workspace {position:relative;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);min-width:0;min-height:0}

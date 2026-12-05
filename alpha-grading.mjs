@@ -1027,6 +1027,7 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
   let movingText = null;
   const textHandles = new Map();
   const stamps = loadAnnotationStamps();
+  let selectedStamp = 0;
   const lineFormat = { style: "wave", thickness: "thin" };
   let textSize = "medium";
 
@@ -1048,10 +1049,11 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
   const textButton = modeButton("text", "文字");
   const stampButton = modeButton("stamp", "スタンプ");
   if (!stamps.length) stampButton.title = "設定の「🔍で使用するスタンプの登録」で追加できます。";
-  const stampSelect = el("select", { "data-alpha-annotation-stamp": "", "aria-label": "使うスタンプ" },
-    ...stamps.map(stamp => el("option", { value: stamp }, stamp)));
-  const stampOptions = el("div", { class: "grade-annotation-options" },
-    el("label", { class: "grade-annotation-field" }, "使うスタンプ", stampSelect));
+  const stampChoices = stamps.map((stamp, index) => makeButton(el, stamp, () => chooseStamp(index), {
+    "data-alpha-annotation-stamp": String(index), "aria-pressed": String(index === selectedStamp),
+  }));
+  const stampOptions = el("div", { class: "grade-annotation-options grade-stamp-options", role: "group",
+    "aria-label": "使うスタンプ", "data-alpha-annotation-stamps": "" }, ...stampChoices);
   const viewButton = modeButton("view", "閲覧");
   const lineStyle = annotationChoice(el, "線の種類", lineStyles, lineFormat.style,
     { "data-alpha-annotation-line-style": "" }, (value) => setLineFormat("style", value));
@@ -1125,6 +1127,13 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
   screen.append(dialog);
   dialog.showModal();
   void openPage(pageIndex);
+
+  function chooseStamp(index) {
+    if (index === selectedStamp) return;
+    stampChoices[selectedStamp].setAttribute("aria-pressed", "false");
+    selectedStamp = index;
+    stampChoices[selectedStamp].setAttribute("aria-pressed", "true");
+  }
 
   function updateStudentNavigation() {
     const editingDraft = !textEditor.hidden;
@@ -1297,7 +1306,7 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
     else if (editNote) hint.textContent = "答案上の移動先を選びます。";
     else if (mode === "line") hint.textContent = "答案の上をドラッグして赤線を引きます。";
     else if (mode === "text") hint.textContent = "答案の書き込む場所を選び、注釈を入力します。";
-    else if (mode === "stamp") hint.textContent = "使うスタンプを選び、答案に押します。";
+    else if (mode === "stamp") hint.textContent = "スタンプのボタンを選び、答案上を押します。";
     else hint.textContent = "書いた文字やスタンプは、答案上でつかんで移動できます。";
     syncTextEditor(true);
     drawNotes();
@@ -1519,8 +1528,8 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
     drag = null;
     if (note.kind === "line" && distance >= 3) addNote(lineAt({ note, start, end }));
     else if (note.kind === "text" && distance <= 10) {
-      if (mode === "stamp" && stampSelect.value) {
-        addNote({ kind: "text", ...end, text: stampSelect.value, size: textSize, stamp: true });
+      if (mode === "stamp" && stamps[selectedStamp]) {
+        addNote({ kind: "text", ...end, text: stamps[selectedStamp], size: textSize, stamp: true });
       } else if (editIndex === null) {
         draftPoint = end;
         syncTextEditor(true);

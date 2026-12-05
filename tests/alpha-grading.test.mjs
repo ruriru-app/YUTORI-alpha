@@ -276,6 +276,42 @@ test("answer paper follows the question at 300% and edits anchored text before s
   assert.equal(root.find(node => node.attrs.id === "alpha-grade-answers").attrs["aria-labelledby"], "alpha-grade-tab-1");
 });
 
+test("stamp phrases appear as buttons and the selected button controls the next impression", async t => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const phrases = ["よくできました", "式も書きましょう", "もう一度確認"];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: key => key === "yutori-alpha-annotation-stamps-v1" ? JSON.stringify(phrases) : null },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+
+  const { byClass, row } = gradeView(renderGrade);
+  await byClass("grade-card-zoom", "button").fire("click");
+  const dialog = byClass("grade-dialog");
+  const stampMode = dialog.find(node => node.attrs["data-alpha-annotation-mode"] === "stamp");
+  await stampMode.fire("click");
+  const group = dialog.find(node => Object.hasOwn(node.attrs, "data-alpha-annotation-stamps"));
+  assert.ok(group);
+  assert.equal(group.hidden, false);
+  assert.deepEqual(group.children.map(node => [node.tag, node.children[0], node.attrs["aria-pressed"]]),
+    [["button", phrases[0], "true"], ["button", phrases[1], "false"], ["button", phrases[2], "false"]]);
+  await group.children[1].fire("click");
+  assert.deepEqual(group.children.map(node => node.attrs["aria-pressed"]), ["false", "true", "false"]);
+
+  const canvas = dialog.find(node => node.tag === "canvas");
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 250 });
+  const pointer = { button: 0, pointerId: 1, clientX: 170, clientY: 90 };
+  await canvas.fire("pointerdown", pointer);
+  await canvas.fire("pointerup", pointer);
+  assert.equal(row.grades.written.notes[0].text, phrases[1]);
+  assert.equal(row.grades.written.notes[0].stamp, true);
+  assert.equal(group.children[1].attrs["aria-pressed"], "true");
+});
+
 test("the answer dialog moves among available students on the same question", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
   const makeRow = (no, name, fields) => ({ ...structuredClone(submitted), no, name, ...fields });
