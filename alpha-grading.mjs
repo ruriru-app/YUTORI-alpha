@@ -5,6 +5,7 @@ import { loadPaletteSettings, loadPalettePosition, savePalettePosition } from ".
 
 const gradeColumnLimit = 14;
 const gradingNamePreference = "yutori-alpha-grading-name-v1";
+const annotationPinPreference = "yutori-alpha-annotation-pins-v1";
 
 function gradingColumns(value) {
   return Number.isInteger(value) && value >= 1 && value <= gradeColumnLimit ? value : null;
@@ -1006,7 +1007,7 @@ function annotationChoice(el, label, choices, value, attrs, change) {
   };
   setValue(value);
   control.addEventListener("change", () => change(control.value));
-  return { field: el("label", { class: "grade-annotation-field" }, el("span", {}, label), control), setValue };
+  return { field: el("label", { class: "grade-annotation-field" }, el("span", {}, label), control), control, setValue };
 }
 
 function openAnswerPaper(ctx, screen, template, question, answerPapers, initialPaper) {
@@ -1027,6 +1028,10 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
   let movingText = null;
   const textHandles = new Map();
   const stamps = loadAnnotationStamps();
+  let savedPins;
+  try { savedPins = JSON.parse(globalThis.localStorage?.getItem(annotationPinPreference) ?? "null"); }
+  catch { /* The display choices also work without browser storage. */ }
+  const pins = { stamp: savedPins?.stamp === true, line: savedPins?.line === true };
   let selectedStamp = 0;
   const lineFormat = { style: "wave", thickness: "thin" };
   let textSize = "medium";
@@ -1061,8 +1066,12 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
     { "data-alpha-annotation-line-thickness": "" }, (value) => setLineFormat("thickness", value));
   const size = annotationChoice(el, "文字サイズ", annotationTextSizes, textSize,
     { "data-alpha-annotation-text-size": "" }, (value) => { textSize = value; });
-  const lineOptions = el("div", { class: "grade-annotation-options" }, lineStyle.field, lineThickness.field);
-  const options = el("div", { class: "grade-paper-options" }, lineOptions, stampOptions);
+  const lineOptions = el("div", { class: "grade-annotation-options", "data-alpha-line-options": "" },
+    lineStyle.field, lineThickness.field);
+  const options = el("div", { class: "grade-paper-options" }, stampOptions, lineOptions);
+  const pinOptions = el("div", { class: "grade-tool-pins", role: "group", "aria-label": "注釈ツールの常時表示" },
+    pinControl("stamp", "スタンプを常時表示", !stamps.length),
+    pinControl("line", "赤線の設定を常時表示"));
   const textEditor = el("form", { class: "grade-paper-text-editor", hidden: true, "aria-label": "注釈の入力",
     "data-alpha-annotation-editor": "" }, text, el("div", { class: "grade-actions" }, size.field,
     el("button", { type: "submit", class: "primary", "data-alpha-annotation-save": "" }, "保存"),
@@ -1091,7 +1100,8 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
   });
   const toolbar = el("div", { class: "grade-paper-toolbar" },
     el("div", { class: "grade-actions", role: "group", "aria-label": "答案のページ" }, ...pages),
-    el("div", { class: "grade-actions grade-paper-modes", role: "group", "aria-label": "注釈の操作" }, lineButton, textButton, stampButton, viewButton),
+    el("div", { class: "grade-actions grade-paper-modes", role: "group", "aria-label": "注釈の操作" }, stampButton, lineButton, textButton, viewButton),
+    pinOptions,
     el("div", { class: "grade-paper-zoom" }, el("label", { for: zoomId }, "表示倍率"), zoom, zoomOutput));
   const name = el("h2", { "aria-live": "polite" }, initialPaper.name);
   const previousStudent = makeButton(el, "戻る", () => moveStudent(-1),
@@ -1128,11 +1138,35 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
   dialog.showModal();
   void openPage(pageIndex);
 
+  function pinControl(tool, label, disabled = false) {
+    const checkbox = el("input", { type: "checkbox", "data-alpha-pin-tools": tool, disabled });
+    checkbox.checked = pins[tool];
+    checkbox.addEventListener("change", () => {
+      const center = source && readingCenter();
+      pins[tool] = checkbox.checked;
+      updateToolVisibility();
+      if (center) centerPaperOn(center);
+      positionTextEditor();
+      try { globalThis.localStorage?.setItem(annotationPinPreference, JSON.stringify(pins)); }
+      catch { /* Keep the changes for this answer window. */ }
+    });
+    return el("label", {}, checkbox, label);
+  }
+
+  function updateToolVisibility() {
+    stampOptions.hidden = !stamps.length || (!pins.stamp && mode !== "stamp");
+    lineOptions.hidden = !pins.line && mode !== "line";
+    options.hidden = stampOptions.hidden && lineOptions.hidden;
+  }
+
   function chooseStamp(index) {
-    if (index === selectedStamp) return;
-    stampChoices[selectedStamp].setAttribute("aria-pressed", "false");
-    selectedStamp = index;
-    stampChoices[selectedStamp].setAttribute("aria-pressed", "true");
+    if (pageIndex !== questionIndex) return;
+    if (index !== selectedStamp) {
+      stampChoices[selectedStamp].setAttribute("aria-pressed", "false");
+      selectedStamp = index;
+      stampChoices[selectedStamp].setAttribute("aria-pressed", "true");
+    }
+    if (mode !== "stamp") setMode("stamp");
   }
 
   function updateStudentNavigation() {
@@ -1253,6 +1287,9 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
     lineButton.disabled = index !== questionIndex;
     textButton.disabled = index !== questionIndex;
     stampButton.disabled = index !== questionIndex || !stamps.length;
+    lineStyle.control.disabled = index !== questionIndex;
+    lineThickness.control.disabled = index !== questionIndex;
+    stampChoices.forEach(button => { button.disabled = index !== questionIndex; });
     noteList.hidden = index !== questionIndex;
     setMode(nextMode);
     paper.scrollLeft = 0;
@@ -1295,13 +1332,10 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
     viewButton.setAttribute("aria-pressed", String(mode === "view"));
     canvas.style.touchAction = mode === "line" ? "none" : "auto";
     canvas.style.cursor = mode === "view" ? "auto" : "crosshair";
-    options.hidden = mode !== "line" && mode !== "stamp";
-    lineOptions.hidden = mode !== "line";
-    stampOptions.hidden = mode !== "stamp";
-    if (mode === "line") {
-      lineStyle.setValue(editNote ? editNote.style : lineFormat.style);
-      lineThickness.setValue(editNote ? editNote.thickness : lineFormat.thickness);
-    }
+    updateToolVisibility();
+    const activeLine = mode === "line" ? editNote : undefined;
+    lineStyle.setValue(activeLine ? activeLine.style : lineFormat.style);
+    lineThickness.setValue(activeLine ? activeLine.thickness : lineFormat.thickness);
     if (pageIndex !== questionIndex) hint.textContent = "この設問のページに戻ると、注釈を付けられます。";
     else if (editNote) hint.textContent = "答案上の移動先を選びます。";
     else if (mode === "line") hint.textContent = "答案の上をドラッグして赤線を引きます。";
@@ -1338,8 +1372,13 @@ function openAnswerPaper(ctx, screen, template, question, answerPapers, initialP
   }
 
   function setLineFormat(key, value) {
-    if (editIndex === null) lineFormat[key] = value;
-    else updateNote(editIndex, { [key]: value });
+    if (pageIndex !== questionIndex) return;
+    if (mode === "line" && editIndex !== null) {
+      updateNote(editIndex, { [key]: value });
+      return;
+    }
+    lineFormat[key] = value;
+    if (mode !== "line") setMode("line");
   }
 
   function drawNotes() {

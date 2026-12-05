@@ -312,6 +312,66 @@ test("stamp phrases appear as buttons and the selected button controls the next 
   assert.equal(group.children[1].attrs["aria-pressed"], "true");
 });
 
+test("annotation tools can be pinned independently and selected from the pinned controls", async t => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const saved = new Map([["yutori-alpha-annotation-stamps-v1", '["確認しましょう"]']]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+
+  const { byClass, render } = gradeView(renderGrade);
+  const open = () => byClass("grade-card-zoom", "button").fire("click");
+  await open();
+  let dialog = byClass("grade-dialog");
+  const attr = (key, value) => dialog.find(node => Object.hasOwn(node.attrs, key)
+    && (value === undefined || node.attrs[key] === value));
+  assert.deepEqual(byClass("grade-paper-modes").children.map(node => node.children[0]),
+    ["スタンプ", "赤線", "文字", "閲覧"]);
+  const stampPin = attr("data-alpha-pin-tools", "stamp");
+  const linePin = attr("data-alpha-pin-tools", "line");
+  const stamps = attr("data-alpha-annotation-stamps");
+  const lines = attr("data-alpha-line-options");
+  assert.equal(stamps.hidden, true);
+  assert.equal(lines.hidden, true);
+
+  stampPin.checked = true;
+  await stampPin.fire("change");
+  assert.equal(stamps.hidden, false);
+  assert.equal(lines.hidden, true);
+  linePin.checked = true;
+  await linePin.fire("change");
+  assert.equal(lines.hidden, false);
+
+  await attr("data-alpha-annotation-stamp", "0").fire("click");
+  assert.equal(attr("data-alpha-annotation-mode", "stamp").attrs["aria-pressed"], "true");
+  const style = attr("data-alpha-annotation-line-style");
+  style.value = "double";
+  await style.fire("change");
+  assert.equal(attr("data-alpha-annotation-mode", "line").attrs["aria-pressed"], "true");
+  assert.equal(style.value, "double");
+  await attr("data-alpha-annotation-mode", "view").fire("click");
+  assert.equal(stamps.hidden, false);
+  assert.equal(lines.hidden, false);
+  await attr("data-alpha-answer-page", "1").fire("click");
+  assert.equal(stamps.hidden, false);
+  assert.equal(attr("data-alpha-annotation-stamp", "0").disabled, true);
+  assert.equal(style.disabled, true);
+
+  render("class");
+  await open();
+  dialog = byClass("grade-dialog");
+  assert.equal(attr("data-alpha-pin-tools", "stamp").checked, true);
+  assert.equal(attr("data-alpha-pin-tools", "line").checked, true);
+  assert.equal(attr("data-alpha-annotation-stamps").hidden, false);
+  assert.equal(attr("data-alpha-line-options").hidden, false);
+});
+
 test("the answer dialog moves among available students on the same question", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
   const makeRow = (no, name, fields) => ({ ...structuredClone(submitted), no, name, ...fields });

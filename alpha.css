@@ -308,6 +308,9 @@ button.grade-card-comments {
 .grade-paper-toolbar button {padding:.38rem .58rem;min-height:2.15rem}
 .grade-paper-toolbar [aria-pressed="true"] {background:var(--accent-light);border-color:var(--accent-dark);color:var(--accent-dark)}
 .grade-paper-modes {padding-inline-start:.65rem;border-inline-start:1px solid var(--line)}
+.grade-tool-pins {display:flex;align-items:center;flex-wrap:wrap;gap:.25rem .65rem;min-width:0}
+.grade-tool-pins label {display:inline-flex;align-items:center;gap:.25rem;font-size:.8rem;white-space:nowrap}
+.grade-tool-pins input {margin:0}
 .grade-paper-zoom {display:flex;align-items:center;gap:.42rem;min-width:0;margin-inline-start:auto;white-space:nowrap;font-size:.83rem}
 .grade-paper-zoom input[type="range"] {width:clamp(4.6rem,13vw,10rem);min-height:2.15rem;margin:0;padding:0;accent-color:var(--accent-dark)}
 .grade-paper-zoom output {min-width:2.6rem;text-align:end;font-variant-numeric:tabular-nums}
