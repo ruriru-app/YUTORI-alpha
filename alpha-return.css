@@ -335,9 +335,9 @@
 .return-titlebar-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: .25rem .55rem;
   min-width: 0;
+  max-width: 100%;
   margin-inline-start: auto;
 }
 
@@ -361,9 +361,9 @@
 }
 
 .return-output-info {
+  min-width: 0;
   font-size: .88rem;
   color: var(--muted);
-  white-space: nowrap;
 }
 
 .return-preview-heading {
@@ -485,7 +485,7 @@
   height: auto;
   width: auto;
   max-width: 100%;
-  max-height: max(12rem, calc(100dvh - 7rem));
+  max-height: max(12rem, calc(100dvh - 7rem - var(--app-title-area, 0px)));
   object-fit: contain;
   background: #fff;
   box-shadow: 0 2px 14px rgba(75, 52, 36, .14);

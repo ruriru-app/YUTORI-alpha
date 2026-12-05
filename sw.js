@@ -1,7 +1,9 @@
-const CACHE_NAME = 'yutori-alpha-v1.5.33';
+importScripts('./alpha-version.js');
+
+const CACHE_NAME = 'yutori-alpha-' + globalThis.YUTORI_ALPHA_VERSION;
 const PREFIX = 'yutori-alpha-';
 const files = [
-  './','./index.html','./alpha.css','./alpha-import.css','./alpha-return.css','./alpha-app.mjs','./alpha-media.mjs',
+  './','./index.html','./alpha-version.js','./alpha-update.mjs','./alpha.css','./alpha-import.css','./alpha-return.css','./alpha-app.mjs','./alpha-media.mjs',
   './alpha-store.mjs','./alpha-roster.mjs','./alpha-csv.mjs','./alpha-grading.mjs','./alpha-annotations.mjs','./alpha-palette-settings.mjs','./alpha-stamp-settings.mjs','./alpha-score-settings.mjs','./alpha-criteria-sync.mjs','./alpha-import.mjs','./alpha-return.mjs','./manifest.webmanifest',
   './assets/pdfjs/pdf.min.js','./assets/pdfjs/pdf.worker.min.js','./assets/yutori-app-icon.svg','./assets/settings.svg','./assets/backup.svg',
   './assets/yutori-alpha-logo.svg','./assets/yutori-alpha-symbol.svg',
@@ -12,17 +14,29 @@ const files = [
   './assets/yutori-assessment-context.js','./assets/yutori-results-export.js'
 ];
 self.addEventListener('install',event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(files)).then(() => self.skipWaiting()));
+  const fresh = files.map(file => new Request(new URL(file, self.registration.scope), {cache:'reload'}));
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(fresh)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate',event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key=>key.startsWith(PREFIX) && key!==CACHE_NAME)
     .map(key=>caches.delete(key)))).then(() => self.clients.claim()));
 });
+async function fetchAppFile(request) {
+  const navigate = request.mode === 'navigate';
+  const source = /\.(?:html|css|m?js|webmanifest)$/i.test(new URL(request.url).pathname);
+  let response;
+  try {
+    response = await (navigate || source ? fetch(request, {cache:'no-cache'}) : fetch(request));
+    if (response.ok || response.type === 'opaqueredirect') return response;
+  } catch {
+    // Use the installed release when the network is unavailable.
+  }
+  const cache = await caches.open(CACHE_NAME);
+  return (await cache.match(request)) || (navigate ? await cache.match('./index.html') : null) || response || Response.error();
+}
+
 self.addEventListener('fetch',event => {
   const request=event.request;
   if (request.method!=='GET' || !request.url.startsWith(self.registration.scope)) return;
-  event.respondWith(fetch(request).catch(async () => {
-    const cache=await caches.open(CACHE_NAME);
-    return (await cache.match(request)) || (request.mode==='navigate' ? await cache.match('./index.html') : null) || Response.error();
-  }));
+  event.respondWith(fetchAppFile(request));
 });
