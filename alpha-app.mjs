@@ -6,6 +6,7 @@ import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,late
 import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
 import {renderScoreScopeSettings} from './alpha-score-settings.mjs';
+import {renderCriteriaSync} from './alpha-criteria-sync.mjs';
 import {loadPaletteSettings,paletteSettingFields,savePaletteSettings} from './alpha-palette-settings.mjs';
 import {annotationStampMaxLength,loadAnnotationStamps,saveAnnotationStamps} from './alpha-stamp-settings.mjs';
 
@@ -122,6 +123,8 @@ function renderTemplates({root,sidebar}) {
         el('div',{class:'toolbar'},
           button('採点を始める',()=>go('newSession',{templateId:test.id}),{class:'primary',disabled:!questions.length}),
           button('原本の設定',()=>go('template',{id:test.id})),
+          state.sessions.some(session=>session.template.id===test.id)?
+            button('採点記録に観点を反映',()=>go('criteriaSync',{templateId:test.id}),{'data-alpha-apply-original-criteria':test.id}):null,
           button('原本共有ファイルを保存',()=>saveSharedOriginal(test),{
             'data-alpha-share-original':test.id,'aria-label':'「'+test.name+'」の原本共有ファイルを保存',
           })));
@@ -186,17 +189,23 @@ function saveCurrentState() {
   return pendingRecordChange ? pendingRecordChange.then(()=>store.save(state)) : store.save(state);
 }
 
-async function commitSessionChange(session,nextSession,{original,nextOriginal}={}) {
+function commitSessionChange(session,nextSession,options) {
+  return commitSessionChanges(new Map([[session,nextSession]]),options);
+}
+
+async function commitSessionChanges(changes,{original,nextOriginal=original}={}) {
   while (pendingRecordChange) await pendingRecordChange;
   const owner=state;
-  if (!owner.sessions.includes(session) || session.id!==nextSession.id) {
-    throw new Error('この採点記録が更新されました。採点一覧から開き直してください。');
+  for (const [session,nextSession] of changes) {
+    if (!owner.sessions.includes(session) || session.id!==nextSession.id || (original && original.id!==session.template.id)) {
+      throw new Error('対象の採点記録が更新されました。画面を開き直してください。');
+    }
   }
-  if (original && (!owner.templates.includes(original) || original.id!==nextOriginal?.id || original.id!==session.template.id)) {
-    throw new Error('元の原本が更新されました。採点一覧から開き直してください。');
+  if (original && (!owner.templates.includes(original) || original.id!==nextOriginal?.id)) {
+    throw new Error('元の原本が更新されました。画面を開き直してください。');
   }
-  const sessions=owner.sessions.map(item=>item===session?nextSession:item);
-  const templates=original?owner.templates.map(item=>item===original?nextOriginal:item):owner.templates;
+  const sessions=owner.sessions.map(item=>changes.get(item)??item);
+  const templates=original!==nextOriginal?owner.templates.map(item=>item===original?nextOriginal:item):owner.templates;
   const saving=Promise.resolve().then(()=>store.save({...owner,sessions,templates})).then(()=>{
     owner.sessions=sessions;
     owner.templates=templates;
@@ -614,13 +623,14 @@ const views={
   grade:(ctx,args)=>renderGrade(ctx,args.sessionId,args.classIds ?? args.classId),
   individual:(ctx,args)=>args.sessionId?renderIndividual(ctx,args.sessionId):renderIndividualHome(ctx),
   scoreScope:renderScoreScopeSettings,
+  criteriaSync:(ctx,args)=>renderCriteriaSync(ctx,args,sessionCreation),
   csv:renderCsv,
   classes:(ctx,args)=>renderClasses(ctx,args.id),
 };
-const navSection={template:'templates',newSession:'grading',assign:'grading',lateAnswers:'grading',grade:'grading',scoreScope:'grading'};
+const navSection={template:'templates',criteriaSync:'templates',newSession:'grading',assign:'grading',lateAnswers:'grading',grade:'grading',scoreScope:'grading'};
 
 const sideTitles={
-  templates:'絞り込み・並べ替え',template:'原本の設定',grading:'採点メニュー',newSession:'採点の準備',
+  templates:'絞り込み・並べ替え',template:'原本の設定',criteriaSync:'観点の反映',grading:'採点メニュー',newSession:'採点の準備',
   assign:'確認と修正',lateAnswers:'欠席者の答案を追加',grade:'採点の操作',individual:'個票出力メニュー',scoreScope:'得点欄の集計',csv:'出力の設定',classes:'設定メニュー',
 };
 let sidebarCollapsed=false;
@@ -662,7 +672,7 @@ function go(view,args={}) {
     else item.removeAttribute('aria-current');
   }
   const ctx={root,sidebar,get state(){ return state; },el,uid,media,go,message,
-    save:saveCurrentState,commitSessionChange,download};
+    save:saveCurrentState,commitSessionChange,commitSessionChanges,download};
   const handle=error=>{
     if (root.isConnected) root.replaceChildren(empty('画面を開けませんでした',error.message || 'ページを再読み込みしてください。'));
     console.error(error);
