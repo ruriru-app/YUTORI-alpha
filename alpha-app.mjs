@@ -4,7 +4,7 @@ import {openStore,createBackup,restoreBackup,createTemplateShare,readTemplateSha
 import {groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
 import {formatRoster,parseRoster,preserveRosterReading,updateRosterReadings} from './alpha-roster.mjs';
 import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows,termOptions} from './alpha-import.mjs';
-import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
+import {renderGrade,questionRegions,studentResult,gradingProgress} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
 import {renderScoreScopeSettings} from './alpha-score-settings.mjs';
 import {renderCriteriaSync} from './alpha-criteria-sync.mjs';
@@ -186,18 +186,33 @@ const sessionDateFormat=new Intl.DateTimeFormat('ja-JP',{
 function sessionCreation(createdAt) {
   if (typeof createdAt!=='number' && typeof createdAt!=='string') return null;
   const date=new Date(createdAt);
-  return Number.isFinite(date.getTime()) ? { iso:date.toISOString(), label:sessionDateFormat.format(date) } : null;
+  return Number.isFinite(date.getTime()) ? { iso:date.toISOString(), label:sessionDateFormat.format(date), time:date.getTime() } : null;
 }
 
-function saveCurrentState() {
-  return pendingRecordChange ? pendingRecordChange.then(()=>store.save(state)) : store.save(state);
+function sessionSaveTimes(session,savedAt,finishedNow) {
+  return {lastSavedAt:savedAt,finishedAt:finishedNow?savedAt:session.finished?session.finishedAt:null};
+}
+
+async function saveCurrentState(session,{finishedNow=false}={}) {
+  if (pendingRecordChange) await pendingRecordChange;
+  if (!session) return store.save(state);
+  if (!state.sessions.includes(session)) throw new Error('対象の採点記録が更新されました。画面を開き直してください。');
+  const previous={lastSavedAt:session.lastSavedAt,finishedAt:session.finishedAt};
+  const times=sessionSaveTimes(session,new Date().toISOString(),finishedNow);
+  Object.assign(session,times);
+  try {
+    await store.save(state);
+  } catch(error) {
+    if (session.lastSavedAt===times.lastSavedAt) Object.assign(session,previous);
+    throw error;
+  }
 }
 
 function commitSessionChange(session,nextSession,options) {
   return commitSessionChanges(new Map([[session,nextSession]]),options);
 }
 
-async function commitSessionChanges(changes,{original,nextOriginal=original}={}) {
+async function commitSessionChanges(changes,{original,nextOriginal=original,finishedNow=false}={}) {
   while (pendingRecordChange) await pendingRecordChange;
   const owner=state;
   for (const [session,nextSession] of changes) {
@@ -208,7 +223,11 @@ async function commitSessionChanges(changes,{original,nextOriginal=original}={})
   if (original && (!owner.templates.includes(original) || original.id!==nextOriginal?.id)) {
     throw new Error('元の原本が更新されました。画面を開き直してください。');
   }
-  const sessions=owner.sessions.map(item=>changes.get(item)??item);
+  const savedAt=new Date().toISOString();
+  const sessions=owner.sessions.map(item=>{
+    const changed=changes.get(item);
+    return changed?{...changed,...sessionSaveTimes(changed,savedAt,finishedNow)}:item;
+  });
   const templates=original!==nextOriginal?owner.templates.map(item=>item===original?nextOriginal:item):owner.templates;
   const saving=Promise.resolve().then(()=>store.save({...owner,sessions,templates})).then(()=>{
     owner.sessions=sessions;
@@ -247,67 +266,232 @@ function removeSession(session, created, onRemoved) {
   return pendingRecordChange;
 }
 
-function renderGradingHome({root,sidebar}) {
-  root.append(heading('採点','原本を選んでクラス分の答案PDFを取り込みます。'));
-  sidebar.append(button('＋ 新しく採点を始める',()=>go('newSession'),{class:'primary',disabled:!state.templates.length}));
-  const noAssessments=()=>empty('採点データがありません','原本を登録すると、ここから新しく採点を始められます。');
-  const entries=state.sessions.toReversed().map(session=>{
-    const created=sessionCreation(session.createdAt);
-    const multiple=session.cohorts.length>1;
-    const checked=new Set(session.cohorts.filter(group=>selectedGradingClasses.get(session.id)?.has(group.classId)).map(group=>group.classId));
-    const gradeSelected=multiple?button('選択クラスを採点',()=>{
-      const classIds=session.cohorts.filter(group=>checked.has(group.classId)).map(group=>group.classId);
-      if (classIds.length) go('grade',{sessionId:session.id,classIds});
-    },{class:'primary',disabled:!checked.size,'data-alpha-grade-selected':''}):null;
-    const remove=button('削除',()=>removeSession(session,created,()=>{
-      if (!root.isConnected) return;
-      entries.splice(entries.findIndex(({session:item})=>item.id===session.id),1);
-      card.remove();
-      refreshFilters();
-      if (!entries.length) root.append(noAssessments());
-    }),{class:'danger','data-alpha-delete-session':session.id,'aria-label':'「'+session.name+'」の採点記録を削除',
-      disabled:Boolean(pendingRecordChange)});
-    const card=el('section',{class:'panel stack','data-alpha-grade-session':session.id},
-      el('div',{class:'toolbar'},el('h2',{},session.name),badge(session.finished?'採点済み':'採点中'),
-        session.year?badge(session.year+'年度'):null,
-        created?el('time',{class:'muted',datetime:created.iso},'作成 '+created.label):null),
-      el('div',{class:'toolbar'},button('クラスを追加',()=>go('newSession',{templateId:session.template.id,sessionId:session.id})),
-        gradeSelected,
-        session.template.regions.some(region=>region.kind==='score')?
-          button('得点欄の集計を修正',()=>go('scoreScope',{sessionId:session.id}),{'data-alpha-fix-score-scope':session.id}):null,
-        remove));
-    for (const group of session.cohorts) {
-      const complete=group.rows.filter(row=>studentResult(session.template,row).status==='complete').length;
-      const count=group.rows.filter(row=>!row.absent).length;
-      const absent=lateEligibleRows(group);
-      const duplicate=session.cohorts.some(other=>other!==group && other.name===group.name);
-      const groupName=el('strong',{},duplicate?[group.school,group.name].filter(Boolean).join(' '):group.name);
-      const classChoice=multiple?el('label',{class:'grade-class-choice'},el('input',{
-        type:'checkbox',checked:checked.has(group.classId),'data-alpha-select-class':group.classId,
-        onchange:event=>{
-          if (event.currentTarget.checked) checked.add(group.classId);
-          else checked.delete(group.classId);
-          if (checked.size) selectedGradingClasses.set(session.id,checked);
-          else selectedGradingClasses.delete(session.id);
-          gradeSelected.disabled=!checked.size;
-        },
-      }),groupName):groupName;
-      card.append(el('div',{class:'toolbar','data-alpha-class-row':group.classId},classChoice,badge(complete+' / '+count+'人'),
-        button('確認と修正',()=>go('assign',{sessionId:session.id,classId:group.classId})),
-        button('採点を開く',()=>go('grade',{sessionId:session.id,classId:group.classId}),{class:'primary'}),
-        el('div',{class:'grade-absence-actions'},
-          button('欠席者の答案を追加',()=>go('lateAnswers',{sessionId:session.id,classId:group.classId}),{
-            disabled:!absent.length,'data-alpha-late-answers':group.classId,
-          }),
-          absent.length>0 && el('ul',{
-            class:'grade-absence-list',role:'list',tabindex:0,'aria-label':'欠席者','data-alpha-absent-students':group.classId,
-          },absent.map(row=>el('li',{},row.no?row.no+'番 '+row.name:row.name))))));
-    }
-    return {session,card};
+const gradingModes=[
+  ['new','新しく採点を始める','新しい答案PDFを読み込み、採点を開始します'],
+  ['resume','採点を再開する','採点途中のデータを選んで、続きから採点します'],
+  ['finished','終了した採点を確認する','終了した採点を確認し、必要に応じて再開できます'],
+];
+const gradingFilters={resume:{},finished:{}};
+let gradingEntryMode='new';
+
+function renderGradingHome(ctx,{mode=gradingEntryMode,templateId}={}) {
+  const {root,sidebar,sidebarHeading}=ctx;
+  root.classList.add('alpha-grading-entry');
+  root.parentElement.classList.add('alpha-grading-entry-layout');
+  const sidebarTitle=sidebarHeading.querySelector('h2');
+  const subtitle=el('p',{},'答案PDFの確認と採点');
+  sidebarHeading.classList.add('alpha-grading-sidebar-heading');
+  sidebarHeading.prepend(el('div',{},sidebarTitle,subtitle));
+  sidebarTitle.textContent='採点メニュー';
+
+  const newForm=el('div',{class:'alpha-grading-new-form'});
+  const newPanel=el('section',{class:'panel alpha-grading-new',id:'alpha-grading-new'},
+    el('h1',{},gradingModes[0][1]),newForm);
+  const catalog=el('div',{id:'alpha-grading-catalog'});
+  const menu=el('nav',{class:'alpha-grading-entry-menu','aria-label':'採点の入口'});
+  const buttons=gradingModes.map(([key,label,description])=>{
+    const note=el('p',{id:'alpha-grading-mode-note-'+key},description);
+    const control=button(label,()=>showMode(key),{
+      'data-grading-mode':key,'aria-controls':key==='new'?newPanel.id:catalog.id,'aria-describedby':note.id,
+    });
+    menu.append(el('div',{},control,note));
+    return control;
   });
-  const refreshFilters=sessionFilters(sidebar,root,entries,{withStatus:true});
-  if (entries.length) root.append(...entries.map(({card})=>card));
-  else root.append(noAssessments());
+  sidebar.append(menu);
+  root.append(el('header',{class:'alpha-grading-workflow'},
+    el('span',{class:'alpha-grading-workflow-label'},'採点'),
+    el('strong',{},'答案の読み込みと採点'),
+    el('ol',{'aria-label':'採点の進行'},['答案の読込','確認と修正','採点','結果の確認'].map((step,index)=>
+      el('li',{'aria-current':index===0?'step':null},el('span',{},index+1),step)))),
+  newPanel,catalog);
+
+  function showNewForm(id) {
+    renderNewSession({...ctx,root:newForm,sidebar:null},id,undefined,{
+      onTemplateChange(nextId) {
+        showNewForm(nextId);
+        newForm.querySelector('select')?.focus();
+      },
+    });
+  }
+
+  function showMode(key) {
+    gradingEntryMode=key;
+    for (const control of buttons) control.setAttribute('aria-pressed',String(control.dataset.gradingMode===key));
+    newPanel.hidden=key!=='new';
+    catalog.hidden=key==='new';
+    if (key==='new') {
+      if (!newForm.childElementCount) showNewForm(templateId);
+    } else {
+      renderGradingCatalog(catalog,key,()=>{if (catalog.isConnected && gradingEntryMode===key) showMode(key);});
+    }
+  }
+  showMode(mode);
+}
+
+function gradingTermLabel(term) {
+  const label=globalThis.YutoriAssessmentContext.TERMS.find(item=>item.value===term)?.label ?? term;
+  return typeof label==='string'?label.normalize('NFKC'):'';
+}
+
+function queryKey(value) {
+  return String(value ?? '').normalize('NFKC').toLocaleLowerCase('ja').trim();
+}
+
+function renderGradingCatalog(root,mode,onChanged) {
+  const finished=mode==='finished';
+  const records=state.sessions.toReversed().filter(session=>Boolean(session.finished)===finished);
+  const groups=records.flatMap(session=>session.cohorts.map(group=>({
+    ...group,grade:group.grade || session.grade,school:group.school || '',
+  })));
+  const classes=new Map(groups.filter(group=>group.classId).map(group=>[
+    group.classId,[group.school,gradeText(group.grade),group.name].filter(Boolean).join(' / ') || group.classId,
+  ]));
+  const terms=valuesOf(records.map(session=>gradingTermLabel(session.term)));
+  const period=finished?'終了日時':'最終保存';
+  const remembered=gradingFilters[mode];
+  const controls={
+    year:allOptions(records.map(session=>session.year),value=>value+'年度'),
+    school:allOptions(groups.map(group=>group.school)),
+    grade:allOptions(groups.map(group=>group.grade),gradeText),
+    term:optionsOf([['','すべて'],...[...termOptions.filter(term=>terms.includes(term)),...terms.filter(term=>!termOptions.includes(term))]
+      .map(term=>[term,term])]),
+    classId:optionsOf([['','すべて'],...[...classes].sort((a,b)=>sortLabels.compare(a[1],b[1]))]),
+    subject:allOptions(records.map(session=>session.subject || session.template.subject)),
+    query:el('input',{type:'search',placeholder:'例：分数、漢字'}),
+    sort:optionsOf([['newest',period+'の新しい順'],['oldest',period+'の古い順'],['name','テスト名順']]),
+  };
+  const labels=['年度','学校','学年','学期','クラス','教科','テスト名検索','並び順'];
+  const initial=(key)=>key==='sort'?'newest':'';
+  for (const [key,control] of Object.entries(controls)) {
+    control.value=remembered[key] ?? initial(key);
+    if (!control.value) control.value=initial(key);
+    control.addEventListener(key==='query'?'input':'change',()=>{
+      remembered[key]=control.value;
+      refresh();
+    });
+  }
+  const labelFields=Object.values(controls).map((control,index)=>{
+    const label=field(labels[index],control);
+    if (index>=6) label.classList.add('wide');
+    return label;
+  });
+  const reset=button('条件をリセット',()=>{
+    for (const [key,control] of Object.entries(controls)) {
+      delete remembered[key];
+      control.value=initial(key);
+    }
+    refresh();
+  },{class:'wide'});
+  const count=el('span',{class:'badge','aria-live':'polite'});
+  const list=el('div',{class:'alpha-grading-results-list stack',role:'region','aria-label':'保存された採点の一覧',tabindex:0});
+  const cards=new Map();
+  const getDate=session=>sessionCreation(finished?session.finishedAt:session.lastSavedAt) ?? sessionCreation(session.createdAt);
+
+  function refresh() {
+    const {year,school,grade,term,classId,subject,query,sort}=Object.fromEntries(
+      Object.entries(controls).map(([key,control])=>[key,control.value]));
+    const needle=queryKey(query);
+    const matching=records.filter(session=>
+      (!year || String(session.year)===year) &&
+      (!term || gradingTermLabel(session.term)===term) &&
+      (!subject || (session.subject || session.template.subject)===subject) &&
+      (!needle || queryKey(session.name).includes(needle)) &&
+      ((!school && !grade && !classId) || session.cohorts.some(group=>
+        (!school || group.school===school) &&
+        (!grade || String(group.grade || session.grade)===grade) &&
+        (!classId || group.classId===classId))));
+    if (sort==='name') matching.sort((a,b)=>sortLabels.compare(a.name,b.name));
+    else {
+      const dates=new Map(matching.map(session=>[session,getDate(session)?.time]));
+      // Older backups can have no recorded dates. Keep their original list order.
+      matching.sort((a,b)=>{
+        const first=dates.get(a),second=dates.get(b);
+        if (first==null || second==null) return Number(first==null)-Number(second==null);
+        return sort==='oldest'?first-second:second-first;
+      });
+    }
+    count.textContent=matching.length+'件';
+    list.replaceChildren(...(matching.length?matching.map(session=>{
+      if (!cards.has(session)) cards.set(session,renderGradingCard(session,mode,onChanged));
+      return cards.get(session);
+    }):[el('p',{class:'muted'},'該当する採点がありません。')]));
+  }
+
+  root.replaceChildren(el('section',{class:'panel alpha-grading-catalog'},
+    el('h1',{},gradingModes.find(([key])=>key===mode)[1]),
+    el('div',{class:'alpha-grading-catalog-grid'},
+      el('section',{class:'alpha-grading-catalog-filters','aria-labelledby':'alpha-grading-filters-title'},
+        el('h2',{id:'alpha-grading-filters-title'},'絞り込み'),
+        el('div',{class:'alpha-grading-filter-fields'},labelFields,reset)),
+      el('section',{class:'alpha-grading-catalog-results','aria-labelledby':'alpha-grading-results-title'},
+        el('div',{class:'alpha-grading-results-head'},
+          el('h2',{id:'alpha-grading-results-title'},finished?'終了した採点の一覧':'採点途中の一覧'),count),list))));
+  refresh();
+}
+
+function renderGradingCard(session,mode,onChanged) {
+  const created=sessionCreation(session.createdAt);
+  const multiple=session.cohorts.length>1;
+  const checked=new Set(session.cohorts.filter(group=>selectedGradingClasses.get(session.id)?.has(group.classId)).map(group=>group.classId));
+  const gradeSelected=multiple?button('選択クラスを採点',()=>{
+    const classIds=session.cohorts.filter(group=>checked.has(group.classId)).map(group=>group.classId);
+    if (classIds.length) go('grade',{sessionId:session.id,classIds});
+  },{class:'primary',disabled:!checked.size,'data-alpha-grade-selected':''}):null;
+  const remove=button('削除',()=>removeSession(session,created,onChanged),{class:'danger','data-alpha-delete-session':session.id,'aria-label':'「'+session.name+'」の採点記録を削除',
+    disabled:Boolean(pendingRecordChange)});
+  const displayed=sessionCreation(mode==='finished'?session.finishedAt:session.lastSavedAt);
+  const date=displayed ?? created;
+  const dateLabel=displayed?(mode==='finished'?'終了 ':'最終保存 '):'作成 ';
+  const movingToFinished=!session.finished;
+  const canFinish=()=>gradingProgress(session).ready;
+  const lifecycle=button(movingToFinished?'採点を完了':'採点を再開するに戻す',async()=>{
+    if (movingToFinished && !canFinish()) return;
+    lifecycle.disabled=true;
+    try {
+      await commitSessionChange(session,{...session,finished:movingToFinished},{finishedNow:movingToFinished});
+      onChanged();
+      message(movingToFinished?'採点を完了しました。':'採点途中の一覧に戻しました。');
+    } catch(error) {
+      message('採点の状態を変更できませんでした。'+(error.message || ''),true);
+    } finally { lifecycle.disabled=movingToFinished && !canFinish(); }
+  },{disabled:movingToFinished && !canFinish()});
+  const card=el('section',{class:'panel stack','data-alpha-grade-session':session.id},
+    el('div',{class:'toolbar'},el('h2',{},session.name),badge(session.finished?'採点済み':'採点中'),
+      session.year?badge(session.year+'年度'):null,
+      date?el('time',{class:'muted',datetime:date.iso},dateLabel+date.label):null),
+    el('div',{class:'toolbar'},button('クラスを追加',()=>go('newSession',{templateId:session.template.id,sessionId:session.id})),
+      gradeSelected,lifecycle,
+      session.template.regions.some(region=>region.kind==='score')?
+        button('得点欄の集計を修正',()=>go('scoreScope',{sessionId:session.id}),{'data-alpha-fix-score-scope':session.id}):null,
+      remove));
+  for (const group of session.cohorts) {
+    const complete=group.rows.filter(row=>studentResult(session.template,row).status==='complete').length;
+    const count=group.rows.filter(row=>!row.absent).length;
+    const absent=lateEligibleRows(group);
+    const duplicate=session.cohorts.some(other=>other!==group && other.name===group.name);
+    const groupName=el('strong',{},duplicate?[group.school,group.name].filter(Boolean).join(' '):group.name);
+    const classChoice=multiple?el('label',{class:'grade-class-choice'},el('input',{
+      type:'checkbox',checked:checked.has(group.classId),'data-alpha-select-class':group.classId,
+      onchange:event=>{
+        if (event.currentTarget.checked) checked.add(group.classId);
+        else checked.delete(group.classId);
+        if (checked.size) selectedGradingClasses.set(session.id,checked);
+        else selectedGradingClasses.delete(session.id);
+        gradeSelected.disabled=!checked.size;
+      },
+    }),groupName):groupName;
+    card.append(el('div',{class:'toolbar','data-alpha-class-row':group.classId},classChoice,badge(complete+' / '+count+'人'),
+      button('確認と修正',()=>go('assign',{sessionId:session.id,classId:group.classId})),
+      button('採点を開く',()=>go('grade',{sessionId:session.id,classId:group.classId}),{class:'primary'}),
+      el('div',{class:'grade-absence-actions'},
+        button('欠席者の答案を追加',()=>go('lateAnswers',{sessionId:session.id,classId:group.classId}),{
+          disabled:!absent.length,'data-alpha-late-answers':group.classId,
+        }),
+        absent.length>0 && el('ul',{
+          class:'grade-absence-list',role:'list',tabindex:0,'aria-label':'欠席者','data-alpha-absent-students':group.classId,
+        },absent.map(row=>el('li',{},row.no?row.no+'番 '+row.name:row.name))))));
+  }
+  return card;
 }
 
 function renderIndividualHome({root,sidebar}) {
@@ -626,7 +810,7 @@ const views={
   templates:renderTemplates,
   template:(ctx,args)=>renderTemplate(ctx,args.id),
   grading:renderGradingHome,
-  newSession:(ctx,args)=>renderNewSession(ctx,args.templateId,args.sessionId),
+  newSession:(ctx,args)=>args.sessionId?renderNewSession(ctx,args.templateId,args.sessionId):renderGradingHome(ctx,{mode:'new',templateId:args.templateId}),
   assign:(ctx,args)=>renderAssignments(ctx,args.sessionId,args.classId,args.studentId),
   lateAnswers:(ctx,args)=>renderLateAnswers(ctx,args.sessionId,args.classId),
   grade:(ctx,args)=>renderGrade(ctx,args.sessionId,args.classIds ?? args.classId),
@@ -700,7 +884,7 @@ globalThis.yutoriAlphaReady=(async()=>{
   try {
     store=await openStore();
     state=store.state;
-    document.querySelectorAll('[data-route]').forEach(button=>button.addEventListener('click',()=>go(button.dataset.route)));
+    document.querySelectorAll('[data-route]').forEach(button=>button.addEventListener('click',()=>go(button.dataset.route,button.dataset.route==='grading'?{mode:'new'}:{})));
     const backupButton=document.querySelector('[data-action="backup"]');
     backupButton.addEventListener('click',saveBackup);
     backupButton.disabled=false;

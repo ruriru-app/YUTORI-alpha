@@ -1827,11 +1827,12 @@ export function renderLateAnswers(ctx, sessionId, classId) {
   }
 }
 
-export function renderNewSession(ctx, templateId, existingSessionId) {
+export function renderNewSession(ctx, templateId, existingSessionId, { onTemplateChange } = {}) {
   const existing = ctx.state.sessions.find((session) => session.id === existingSessionId);
   const templates = ctx.state.templates.filter((template) => template.pages.length);
   const template = existing?.template ?? templates.find(({ id }) => id === templateId) ?? templates[0];
   const view = mount(ctx);
+  const inGradingMenu = Boolean(onTemplateChange);
   if (!template) {
     const register = action(ctx, '原本PDFを登録', () => ctx.go('template', { id: null }), 'primary');
     view.append(heading(ctx, '答案PDFを読み込む'),
@@ -1901,7 +1902,7 @@ export function renderNewSession(ctx, templateId, existingSessionId) {
           if (previousFinished) existing.finished = false;
         } else ctx.state.sessions = [...originalSessions, session];
 
-        await ctx.save();
+        await ctx.save(session);
         ctx.message('答案PDFを読み込みました。');
         ctx.go('assign', { sessionId: session.id, classId: cohorts[0].classId });
       } catch (error) {
@@ -1921,14 +1922,14 @@ export function renderNewSession(ctx, templateId, existingSessionId) {
     save.disabled = !available.length;
     const form = ctx.el('fieldset', { class: 'alpha-import-form stack' });
     const settings = ctx.sidebar ? ctx.el('fieldset', { class: 'alpha-import-form stack' }) : form;
-    if (!existing && templates.length > 1) {
-      settings.append(select(ctx, '原本', templates.map(({ id, name }) => [id, name]),
-        template.id, (id) => ctx.go('newSession', { templateId: id })));
+    if (!existing && (inGradingMenu || templates.length > 1)) {
+      settings.append(select(ctx, inGradingMenu ? '対象テスト' : '原本', templates.map(({ id, name }) => [id, name]),
+        template.id, onTemplateChange ?? ((id) => ctx.go('newSession', { templateId: id }))));
     }
     if (!existing) {
       settings.append(ctx.el('div', { class: 'alpha-import-controls' },
-        input(ctx, '年度', year, (control) => { year = control.value; }, { type: 'text', required: '' }),
-        select(ctx, '学期', termOptions.map((value) => [value, value]), term, (value) => { term = value; })));
+        input(ctx, inGradingMenu ? '年度設定' : '年度', year, (control) => { year = control.value; }, { type: 'text', required: '' }),
+        select(ctx, inGradingMenu ? '学期設定' : '学期', termOptions.map((value) => [value, value]), term, (value) => { term = value; })));
     }
 
     fileRows.forEach((record, index) => {
@@ -1963,8 +1964,10 @@ export function renderNewSession(ctx, templateId, existingSessionId) {
     }));
     form.append(ctx.el('div', { class: 'toolbar alpha-import-submit' }, save));
 
-    const title = heading(ctx, existing ? 'クラスの答案を追加' : '答案PDFを読み込む',
-      `${template.name} · 1人 ${template.pages.length} ページ`);
+    const paperInfo = `${template.name} · 1人 ${template.pages.length} ページ`;
+    const title = inGradingMenu ? ctx.el('div', { class: 'alpha-import-heading' },
+      ctx.el('h2', {}, '答案を読み込む'), ctx.el('p', { class: 'muted' }, paperInfo)) :
+      heading(ctx, existing ? 'クラスの答案を追加' : '答案PDFを読み込む', paperInfo);
     const navigation = ctx.el('div', { class: 'toolbar' }, back);
     const uploads = ctx.el('section', { class: 'panel stack' },
       available.length ? ctx.el('p', { class: 'muted' }, 'クラス別に、出席番号順の答案PDFを選びます。') :
@@ -1973,6 +1976,9 @@ export function renderNewSession(ctx, templateId, existingSessionId) {
     if (ctx.sidebar) {
       ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel stack' }, navigation, settings));
       view.replaceChildren(title, uploads);
+    } else if (inGradingMenu) {
+      uploads.prepend(title);
+      view.replaceChildren(uploads);
     } else {
       view.replaceChildren(title, navigation, uploads);
     }
@@ -2403,7 +2409,7 @@ export function renderAssignments(ctx, sessionId, classId, studentId) {
     if (invalidate && previousFinished) session.finished = false;
     view.setAttribute('aria-busy', 'true');
     try {
-      await ctx.save();
+      await ctx.save(session);
       if (close) active = null;
     } catch (error) {
       Object.assign(cohort, before);

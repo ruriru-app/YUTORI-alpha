@@ -458,9 +458,9 @@ export function renderGrade(ctx, sessionId, classId) {
   if (questions.length) drawQuestion();
   else editor.append(el("p", { class: "notice" }, "このテストには採点対象の設問がありません。"));
 
-  async function store() {
+  async function store(options) {
     try {
-      await ctx.save();
+      await ctx.save(session, options);
       return true;
     } catch (error) {
       ctx.message(`保存できませんでした。${error.message}`, true);
@@ -603,7 +603,7 @@ export function renderGrade(ctx, sessionId, classId) {
     if (paletteBusy || !gradingProgress(session).ready) return;
     session.finished = true;
     updateProgress();
-    if (await store()) ctx.message("すべてのクラスの採点を完了しました。");
+    if (await store({ finishedNow: true })) ctx.message("すべてのクラスの採点を完了しました。");
     else {
       session.finished = false;
       updateProgress();

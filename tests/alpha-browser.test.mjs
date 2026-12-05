@@ -134,8 +134,8 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     const waitText=text=>until(()=>evaluate('document.getElementById("workspace")?.innerText.includes('+JSON.stringify(text)+')'),text);
     const click=text=>evaluate('Array.from(document.querySelectorAll("button")).find(el=>el.textContent.trim()==='+JSON.stringify(text)+').click()');
     const check=text=>evaluate('Array.from(document.querySelectorAll("label")).find(el=>el.innerText.trim()==='+JSON.stringify(text)+').querySelector("input").click()');
-    const setSelect=(text,value)=>evaluate('(()=>{const select=Array.from(document.querySelectorAll("label")).find(el=>el.innerText.includes('+JSON.stringify(text)
-      +')).querySelector("select");select.value='+JSON.stringify(value)+';select.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    const setSelect=(text,value)=>evaluate('(()=>{const select=Array.from(document.querySelectorAll("label")).find(el=>!el.closest("[hidden]") && el.querySelector("span")?.textContent==='+JSON.stringify(text)
+      +').querySelector("select");select.value='+JSON.stringify(value)+';select.dispatchEvent(new Event("change",{bubbles:true}));})()');
     await waitText('漢字まとめ');
     assert.match(await evaluate('document.title'), /^YUTORIα v\d+\.\d+\.\d+$/);
     assert.equal(await evaluate("document.querySelector('.pwa-titlebar')"), null);
@@ -168,7 +168,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.ok((await evaluate("document.querySelector('[data-alpha-share-original=template]').closest('.template-card').innerText")).includes('2学期'));
     await evaluate("document.querySelector('[data-alpha-share-original=template]').closest('.template-card').querySelector('button.primary').click()");
     await waitText('答案PDFを読み込む');
-    assert.equal(await evaluate(termField+'.value'),'2学期');
+    assert.equal(await evaluate(termField.replace('学期','学期設定')+'.value'),'2学期');
     await click('テスト一覧');
     await waitText('漢字まとめ');
     await evaluate("document.querySelector('.workspace-sidebar-toggle').click()");
@@ -218,6 +218,15 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.equal(originalShare.metadata.term,'2学期');
     assert.deepEqual(originalShare.assets.map(([id])=>id).toSorted(),['original1','original2']);
     await click('採点');
+    await click('終了した採点を確認する');
+    assert.equal(await evaluate("document.querySelector('.alpha-grading-entry-menu [aria-pressed=true]').textContent"),'終了した採点を確認する');
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.alpha-grading-catalog-filters label > span'),label=>label.textContent)"),
+      ['年度','学校','学年','学期','クラス','教科','テスト名検索','並び順']);
+    await setSelect('学校','サンプル小学校');
+    await click('採点を再開する');
+    assert.equal(await evaluate("document.querySelectorAll('[data-alpha-grade-session]').length"),0);
+    await click('終了した採点を確認する');
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('.alpha-grading-catalog-filters label')).find(el=>el.querySelector('span')?.textContent==='学校').querySelector('select').value"),'サンプル小学校');
     await click('採点を開く');
     assert.equal(await evaluate("Boolean(document.querySelector('.workspace-main .grade-tabs [aria-selected=true]') && document.querySelector('.workspace-main .grade-initial-points input') && document.querySelector('.workspace-main .grade-column-setting select') && document.querySelector('.workspace-main .grade-grid'))"),true);
     await click('結果出力');
@@ -309,6 +318,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await cdp.call('Page.reload');
     await waitText('漢字まとめ');
     await click('採点');
+    await click('終了した採点を確認する');
     assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-alpha-grade-session] time')].map(el=>el.dateTime)"),
       ['2026-12-02T03:00:00.000Z','2026-12-02T02:00:00.000Z']);
 
@@ -323,10 +333,11 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await cdp.call('Page.reload');
     await waitText('漢字まとめ');
     await click('採点');
+    await click('終了した採点を確認する');
     await setSelect('年度','2026');
     await evaluate("window.confirm=()=>true; document.querySelector('[data-alpha-delete-session=duplicate-session]').click();");
     await until(()=>evaluate("!document.querySelector('[data-alpha-delete-session=duplicate-session]')"),'selected assessment deleted');
-    assert.deepEqual(await evaluate("(async()=>{const {openStore}=await import('/alpha-store.mjs'); const {state}=await openStore(); return {sessions:state.sessions.map(s=>s.id), originals:state.templates.map(t=>t.id), classes:state.classes.map(c=>c.id), preserved:state.sessions[0].cohorts[0].rows[0].pages[0].dataUrl.startsWith('data:image/'), year:[...document.querySelectorAll('.workspace-sidebar label')].find(el=>el.querySelector('span')?.textContent==='年度').querySelector('select').value};})()"),
+    assert.deepEqual(await evaluate("(async()=>{const {openStore}=await import('/alpha-store.mjs'); const {state}=await openStore(); return {sessions:state.sessions.map(s=>s.id), originals:state.templates.map(t=>t.id), classes:state.classes.map(c=>c.id), preserved:state.sessions[0].cohorts[0].rows[0].pages[0].dataUrl.startsWith('data:image/'), year:[...document.querySelectorAll('.alpha-grading-catalog-filters label')].find(el=>el.querySelector('span')?.textContent==='年度').querySelector('select').value};})()"),
       {sessions:['session'], originals:['template','other-template'], classes:['retained-class'], preserved:true, year:'2026'});
     await click('個票出力');
     await waitText('返却用PDFを作成');
@@ -346,6 +357,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await cdp.call('Page.reload');
     await waitText('漢字まとめ');
     await click('採点');
+    await click('終了した採点を確認する');
     assert.equal(await evaluate("document.querySelector('[data-alpha-grade-selected]')?.disabled"),true);
     assert.equal(await evaluate("document.querySelector('[data-alpha-late-answers=class]')?.disabled"),false);
     const absenceLayout = classId=>evaluate(`(()=>{
