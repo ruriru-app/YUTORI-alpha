@@ -492,6 +492,35 @@ test("redo groups linked answer regions and ranks errors by the selected class o
   assert.deepEqual(order("grade"), ["first","third","second"]);
 });
 
+test("teacher redo priorities lead the automatic order without adding ineligible problems", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(420, 297)];
+  const ids = ["first", "second", "third", "fourth", "unselected", "correct"];
+  const redoProblems = ids.map((id, index) => ({
+    id, page:0, x:.03+index*.15, y:.15, w:.13, h:.08,
+  }));
+  const regions = redoProblems.map(({id, ...bounds}) => ({
+    ...bounds, x:bounds.x+.01, y:bounds.y+.01, w:.03, h:.02,
+    id:"q-"+id, kind:"answer", redoProblemId:id, points:1,
+  }));
+  const row = (id, marks) => makeRow(id, Object.fromEntries(regions.map((q, index) =>
+    [q.id, marks[index]])), {pages});
+  const pupil = row("pupil", ["ng","ng","ng","ng","ng","ok"]);
+  const peers = [
+    row("peer-1", ["ok","ng","ok","ok","ng","ok"]),
+    row("peer-2", ["ok","ng","ng","ng","ng","ok"]),
+  ];
+  const assessment = {template:{pages, regions, redoProblems}, cohorts:[{classId:"a", rows:[pupil, ...peers]}]};
+  const options = {layout:"redo", orientation:"landscape", redoSectionIds:ids.filter(id => id !== "unselected")};
+  const order = redoPriorityIds => makeReturnPlan(assessment, {...options, redoPriorityIds})[1].redo.placements
+    .map(({problem}) => problem.id);
+  assert.deepEqual(order(), ["first", "third", "fourth", "second"]);
+  assert.deepEqual(order([]), ["first", "third", "fourth", "second"]);
+  assert.deepEqual(order(["correct", "removed", "second", "unselected", "fourth", "second"]),
+    ["second", "fourth", "first", "third"]);
+});
+
+
 test("redo keeps crop dimensions and considers later problems when a higher-priority block cannot fit", async () => {
   const {makeReturnPlan} = await moduleUnderTest();
   const pages = [paper(420,297)];

@@ -228,11 +228,16 @@ function redoClassPlan(problems, session, cohort, options) {
   if (redoClassAverage) addAverage("クラス平均", classStats);
   if (redoGradeAverage) addAverage("学年平均", gradeStats);
 
+  const priority = new Map();
+  for (const id of options.redoPriorityIds ?? []) {
+    if (!priority.has(id)) priority.set(id, priority.size);
+  }
+  const priorityOf = item => priority.get(item.problem.id) ?? priority.size;
   const ranked = problems.map(item => ({
     problem: item.problem, sectionLabel: redoSectionLabel(item.problem, item.number),
     rate: groupedCorrectRate(item.questions, rows) ?? -1,
     smallQuestions: redoSmallQuestions(item, session.template.pages, stats, rows),
-  })).sort((left, right) => right.rate - left.rate);
+  })).sort((left, right) => priorityOf(left) - priorityOf(right) || right.rate - left.rate);
   return {ranked, averages};
 }
 
@@ -1270,6 +1275,8 @@ export function renderIndividual(ctx, sessionId) {
     modelQuestionIds: new Set(modelQuestions.map(question => question.id)),
     excludedPracticeByStudent: new Map(),
   };
+  let redoOrder = "accuracy";
+  let redoPriorityIds = [];
   let plan = [];
   let viewIndex = 0;
   let viewRevision = 0;
@@ -1359,14 +1366,43 @@ export function renderIndividual(ctx, sessionId) {
   });
   const redoSectionChoice = buttonChoices("解き直しの対象とする大問",
     redoSections.map(({id, label}) => [id, label]), "data-alpha-redo-section", id => {
-      if (!options.redoSectionIds.delete(id)) options.redoSectionIds.add(id);
+      if (options.redoSectionIds.delete(id)) {
+        redoPriorityIds = redoPriorityIds.filter(priorityId => priorityId !== id);
+      } else {
+        options.redoSectionIds.add(id);
+      }
       refresh(null, true);
     });
+  const priorityButtons = redoSections.map(({id, label}) => ({
+    id, label,
+    button: action(label, () => {
+      redoPriorityIds = redoPriorityIds.includes(id)
+        ? redoPriorityIds.filter(priorityId => priorityId !== id)
+        : [...redoPriorityIds, id];
+      refresh(null, true);
+    }, {value: id, "data-alpha-redo-priority": id}),
+  }));
+  const resetPriority = action("優先順位をリセット", () => {
+    redoPriorityIds = [];
+    refresh(null, true);
+  });
+  const redoOrderChoice = buttonChoices("解き直しの選定方法",
+    [["accuracy", "正答率の高い順"], ["priority", "優先順位順"]], "data-alpha-redo-order", value => {
+      redoOrder = value;
+      refresh(null, true);
+    });
+  const prioritySettings = el("div", {class: "return-setting-details"},
+    el("p", {class: "muted"}, "先に載せたい大問を順に押します。もう一度押すと順位を外せます。"),
+    el("div", {class: "return-option-buttons", role: "group", "aria-label": "先に載せる大問"},
+      priorityButtons.map(({button}) => button)),
+    el("div", {class: "toolbar"}, resetPriority));
   const redoSettings = el("div", {class: "return-setting-details"},
     redoSectionChoice,
     el("div", {class: "toolbar"},
       action("全大問を選択", () => selectRedoSections(true)),
       action("全大問を解除", () => selectRedoSections(false))),
+    redoOrderChoice,
+    prioritySettings,
     checkChoice("原寸で収まらない大問を縮小して載せる", false, value => {
       options.redoFitOversized = value;
       refresh(null, true);
@@ -1473,6 +1509,7 @@ export function renderIndividual(ctx, sessionId) {
 
   function selectRedoSections(selected) {
     options.redoSectionIds = new Set(selected ? redoSections.map(section => section.id) : []);
+    if (!selected) redoPriorityIds = [];
     refresh(null, true);
   }
 
@@ -1519,7 +1556,7 @@ export function renderIndividual(ctx, sessionId) {
 
   function refresh(sourcePage = null, showPractice = false) {
     const previous = plan[viewIndex];
-    plan = makeReturnPlan(session, options);
+    plan = makeReturnPlan(session, {...options, redoPriorityIds: redoOrder === "priority" ? redoPriorityIds : []});
     rebuildPreviewStudents();
     const studentPages = pagesByStudent.get(previous?.key) ?? pagesByStudent.values().next().value ?? [];
     const settingsPage = studentPages.find(index =>
@@ -1531,6 +1568,15 @@ export function renderIndividual(ctx, sessionId) {
     showChoiceState(paperChoice, new Set([options.paper]));
     showChoiceState(orientationChoice, new Set([options.orientation]));
     showChoiceState(redoSectionChoice, options.redoSectionIds);
+    showChoiceState(redoOrderChoice, new Set([redoOrder]));
+    prioritySettings.hidden = redoOrder !== "priority" || options.redoSectionIds.size === 0;
+    resetPriority.disabled = redoPriorityIds.length === 0;
+    for (const {id, label, button} of priorityButtons) {
+      const position = redoPriorityIds.indexOf(id);
+      button.hidden = !options.redoSectionIds.has(id);
+      button.setAttribute("aria-pressed", position >= 0);
+      button.textContent = position >= 0 ? (position + 1) + "位　" + label : label;
+    }
     redoSettings.hidden = !redoMode;
     redoHint.hidden = !redoMode;
     redoScope.value = options.statsScope;
