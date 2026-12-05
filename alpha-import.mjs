@@ -480,7 +480,7 @@ export function rectBetween(first, second) {
   };
 }
 
-const termOptions = ['1学期', '2学期', '3学期', '前期', '後期'];
+export const termOptions = Object.freeze(['1学期', '2学期', '3学期', '前期', '後期']);
 const regionLabel = (region) => region.label || regionKinds.find(([kind]) => kind === region.kind)?.[1] || '範囲';
 const formatMm = (number) => Number(Number(number).toFixed(1));
 const withPreview = (ctx, page, options, host, label) => {
@@ -1066,7 +1066,7 @@ function basicPlacementControls(ctx, draft, regions, active, selectTarget) {
 export function renderTemplate(ctx, id) {
   const current = ctx.state.templates.find((template) => template.id === id);
   const draft = current ? structuredClone(current) : {
-    id: ctx.uid(), name: '', subject: '', grade: '', criteria: [], pages: [], regions: [],
+    id: ctx.uid(), name: '', subject: '', grade: '', term: '', criteria: [], pages: [], regions: [],
   };
   if (!draft.criterionOptions && !draft.criteria?.some(Boolean)) draft.criterionOptions = [...starterCriteria];
   migrateRedoSubquestions(draft, ctx.uid);
@@ -1377,7 +1377,9 @@ export function renderTemplate(ctx, id) {
     const metadata = ctx.el('div', { class: 'panel alpha-import-controls' },
       input(ctx, 'テスト名', draft.name, (control) => { draft.name = control.value; }, { type: 'text', required: '' }),
       input(ctx, '教科', draft.subject, (control) => { draft.subject = control.value; }),
-      input(ctx, '学年', draft.grade, (control) => { draft.grade = control.value; }));
+      input(ctx, '学年', draft.grade, (control) => { draft.grade = control.value; }),
+      select(ctx, '学期', [['', '未設定'], ...termOptions.map((term) => [term, term])],
+        termOptions.includes(draft.term) ? draft.term : '', (term) => { draft.term = term; }));
 
     const title = heading(ctx, current ? '原本を編集' : '新しい原本');
     const navigation = ctx.el('div', { class: 'toolbar' }, action(ctx, '原本一覧に戻る', () => ctx.go('templates')), save);
@@ -1848,7 +1850,7 @@ export function renderNewSession(ctx, templateId, existingSessionId) {
       && (!firstCohort || item.school === firstCohort.school));
   const fileRows = [{ classId: available[0]?.id ?? '', files: [] }];
   let year = existing?.year ?? japaneseYear();
-  let term = existing?.term ?? termOptions[0];
+  let term = existing?.term ?? (termOptions.includes(template.term) ? template.term : termOptions[0]);
   let busy = false;
 
   function paint() {

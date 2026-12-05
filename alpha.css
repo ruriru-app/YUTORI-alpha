@@ -103,6 +103,13 @@ img,canvas {max-width:100%}
 .toolbar {display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0}
 .grade-class-choice {display:inline-flex;align-items:center;gap:.45rem;min-height:2.4rem;cursor:pointer}
 .grade-class-choice > input {inline-size:1.1rem;block-size:1.1rem;margin:0;accent-color:var(--accent-dark)}
+.grade-absence-actions {display:flex;align-items:center;gap:.55rem;min-inline-size:0}
+.grade-absence-actions:has(.grade-absence-list) {flex:1 1 16rem}
+.grade-absence-actions > button {flex:none;white-space:nowrap}
+.grade-absence-list {
+  margin:0;padding:0 .15rem;min-inline-size:0;max-block-size:2lh;overflow:auto;scrollbar-width:thin;
+  list-style:none;font-size:.82rem;line-height:1.13rem;overflow-wrap:anywhere;color:var(--muted);
+}
 .split {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(255px,1fr);align-items:start;gap:1rem}
 .fields {display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
 .field {display:grid;align-content:start;gap:.34rem;min-width:0}

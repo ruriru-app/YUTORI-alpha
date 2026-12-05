@@ -101,7 +101,7 @@ async function classroomFixture() {
   const first=await openStore();
   const stale=await openStore();
   const roster={id:'retained-class',name:'架空の1組',school:'サンプル小学校',grade:'6',students:[{id:'s1',no:'1',name:'青木 海'}]};
-  await first.save({templates:[template,{...template,id:'other-template',name:'計算テスト',grade:'4',subject:'算数'}],classes:[roster],sessions:[session]});
+  await first.save({templates:[{...template,term:'後期'},{...template,id:'other-template',name:'計算テスト',grade:'4',subject:'算数'}],classes:[roster],sessions:[session]});
   try { await stale.save({templates:[],classes:[],sessions:[]}); }
   catch (error) { return error.message; }
   return '';
@@ -156,6 +156,21 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.equal(await evaluate("document.querySelector('.workspace-main').innerText.includes('計算テスト') && !document.querySelector('.workspace-main').innerText.includes('漢字まとめ')"),true);
     await click('条件をリセット');
     await waitText('漢字まとめ');
+    await setSelect('並び順','term');
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.template-card h2'), title=>title.textContent)"), ['漢字まとめ','計算テスト']);
+    await click('原本の設定');
+    await waitText('原本を編集');
+    const termField="Array.from(document.querySelectorAll('label')).find(label=>label.querySelector('span')?.textContent==='学期').querySelector('select')";
+    assert.equal(await evaluate(termField+'.value'),'後期');
+    await setSelect('学期','2学期');
+    await click('原本を保存');
+    await waitText('漢字まとめ');
+    assert.ok((await evaluate("document.querySelector('[data-alpha-share-original=template]').closest('.template-card').innerText")).includes('2学期'));
+    await evaluate("document.querySelector('[data-alpha-share-original=template]').closest('.template-card').querySelector('button.primary').click()");
+    await waitText('答案PDFを読み込む');
+    assert.equal(await evaluate(termField+'.value'),'2学期');
+    await click('テスト一覧');
+    await waitText('漢字まとめ');
     await evaluate("document.querySelector('.workspace-sidebar-toggle').click()");
     assert.equal(await evaluate("document.querySelector('.workspace-sidebar-body').hidden"),true);
     await evaluate("document.querySelector('.workspace-sidebar-toggle').click()");
@@ -200,6 +215,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     const originalShare=JSON.parse(await evaluate("capture.filter(blob=>blob.type==='application/json')[1].text()"));
     assert.equal(originalShare.kind,'yutori-alpha-template');
     assert.equal(originalShare.metadata.name,'漢字まとめ');
+    assert.equal(originalShare.metadata.term,'2学期');
     assert.deepEqual(originalShare.assets.map(([id])=>id).toSorted(),['original1','original2']);
     await click('採点');
     await click('採点を開く');
@@ -320,6 +336,10 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
       const fixture=await openStore();
       const session=fixture.state.sessions[0];
       const second=structuredClone(session.cohorts[0]);
+      second.rows.push(
+        {studentId:'s4',no:'4',name:'川村 紬',absent:true,confirmed:false,pages:[null,null],grades:{}},
+        {studentId:'s5',no:'5',name:'森 奏',absent:true,confirmed:false,pages:[null,null],grades:{}},
+      );
       session.cohorts.push({...second,classId:'class-2',name:'2組'});
       await fixture.save(fixture.state);
     })()`);
@@ -328,6 +348,24 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await click('採点');
     assert.equal(await evaluate("document.querySelector('[data-alpha-grade-selected]')?.disabled"),true);
     assert.equal(await evaluate("document.querySelector('[data-alpha-late-answers=class]')?.disabled"),false);
+    const absenceLayout = classId=>evaluate(`(()=>{
+      const names=document.querySelector('[data-alpha-absent-students=${classId}]');
+      const button=document.querySelector('[data-alpha-late-answers=${classId}]');
+      if (!names) return null;
+      const listRect=names.getBoundingClientRect();
+      const buttonRect=button.getBoundingClientRect();
+      return {
+        names:[...names.querySelectorAll('li')].map(entry=>entry.textContent),
+        beside:listRect.left>=buttonRect.right && listRect.top>=buttonRect.top && listRect.bottom<=buttonRect.bottom,
+        overflow:names.scrollHeight>names.clientHeight,
+      };
+    })()`);
+    assert.deepEqual(await absenceLayout('class'),{names:['3番 吉田 陸'],beside:true,overflow:false});
+    const longList={names:['3番 吉田 陸','4番 川村 紬','5番 森 奏'],beside:true,overflow:true};
+    assert.deepEqual(await absenceLayout('class-2'),longList);
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+    assert.deepEqual(await absenceLayout('class-2'),longList);
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     await evaluate("document.querySelectorAll('[data-alpha-select-class]').forEach(input=>input.click())");
     await click('選択クラスを採点');
     await waitText('1組・2組');

@@ -161,7 +161,7 @@ function shareDataUrl(value) {
 }
 
 function shareOriginal(template, asset) {
-  const head = shareFields(template, { id:isId,name:isId,subject:isText,grade:isText,criteria:isTextList,criterionOptions:isTextList });
+  const head = shareFields(template, { id:isId,name:isId,subject:isText,grade:isText,term:isText,criteria:isTextList,criterionOptions:isTextList });
   requireShare(head.id && head.name && Array.isArray(template.pages) && template.pages.length && Array.isArray(template.regions));
 
   function pageRecord(page) {

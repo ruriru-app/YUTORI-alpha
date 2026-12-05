@@ -3,7 +3,7 @@ import * as media from './alpha-media.mjs';
 import {openStore,createBackup,restoreBackup,createTemplateShare,readTemplateShare} from './alpha-store.mjs';
 import {groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
 import {formatRoster,parseRoster,preserveRosterReading,updateRosterReadings} from './alpha-roster.mjs';
-import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows} from './alpha-import.mjs';
+import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows,termOptions} from './alpha-import.mjs';
 import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
 import {renderScoreScopeSettings} from './alpha-score-settings.mjs';
@@ -101,13 +101,16 @@ function renderTemplates({root,sidebar}) {
     button('＋ 原本PDFを登録',()=>go('template'),{class:'primary'}),importOriginal),fileInput);
   const grade=allOptions(state.templates.map(test=>test.grade),gradeText,{id:'test-grade-filter'});
   const subject=allOptions(state.templates.map(test=>test.subject));
-  const order=optionsOf([['recent','登録日の新しい順'],['grade','学年順'],['subject','教科順']]);
+  const order=optionsOf([['recent','登録日の新しい順'],['grade','学年順'],['subject','教科順'],['term','学期順']]);
+  const termOrder=new Map(termOptions.map((term,index)=>[term,index]));
   const list=el('div',{class:'stack'});
   function refresh() {
     const tests=state.templates.toReversed().filter(test=>
       (!grade.value || String(test.grade)===grade.value) && (!subject.value || test.subject===subject.value));
     if (order.value==='grade' || order.value==='subject') {
       tests.sort((a,b)=>sortLabels.compare(String(a[order.value] || ''),String(b[order.value] || '')));
+    } else if (order.value==='term') {
+      tests.sort((a,b)=>(termOrder.get(a.term) ?? termOrder.size) - (termOrder.get(b.term) ?? termOrder.size));
     }
     if (!tests.length) {
       list.replaceChildren(state.templates.length?empty('条件に合うテストがありません','絞り込み条件を変更してください。'):
@@ -119,7 +122,7 @@ function renderTemplates({root,sidebar}) {
       const points=questions.reduce((sum,q)=>sum+Number(q.points),0);
       return el('article',{class:'card template-card'},
         el('h2',{},test.name),
-        el('div',{class:'toolbar'},[test.subject,gradeText(test.grade),test.pages.length+'ページ',questions.length+'問',points+'点']
+        el('div',{class:'toolbar'},[test.subject,gradeText(test.grade),termOrder.has(test.term)?test.term:'',test.pages.length+'ページ',questions.length+'問',points+'点']
           .filter(Boolean).map(badge)),
         el('div',{class:'toolbar'},
           button('採点を始める',()=>go('newSession',{templateId:test.id}),{class:'primary',disabled:!questions.length}),
@@ -276,6 +279,7 @@ function renderGradingHome({root,sidebar}) {
     for (const group of session.cohorts) {
       const complete=group.rows.filter(row=>studentResult(session.template,row).status==='complete').length;
       const count=group.rows.filter(row=>!row.absent).length;
+      const absent=lateEligibleRows(group);
       const duplicate=session.cohorts.some(other=>other!==group && other.name===group.name);
       const groupName=el('strong',{},duplicate?[group.school,group.name].filter(Boolean).join(' '):group.name);
       const classChoice=multiple?el('label',{class:'grade-class-choice'},el('input',{
@@ -291,9 +295,13 @@ function renderGradingHome({root,sidebar}) {
       card.append(el('div',{class:'toolbar','data-alpha-class-row':group.classId},classChoice,badge(complete+' / '+count+'人'),
         button('確認と修正',()=>go('assign',{sessionId:session.id,classId:group.classId})),
         button('採点を開く',()=>go('grade',{sessionId:session.id,classId:group.classId}),{class:'primary'}),
-        button('欠席者の答案を追加',()=>go('lateAnswers',{sessionId:session.id,classId:group.classId}),{
-          disabled:!lateEligibleRows(group).length,'data-alpha-late-answers':group.classId,
-        })));
+        el('div',{class:'grade-absence-actions'},
+          button('欠席者の答案を追加',()=>go('lateAnswers',{sessionId:session.id,classId:group.classId}),{
+            disabled:!absent.length,'data-alpha-late-answers':group.classId,
+          }),
+          absent.length>0 && el('ul',{
+            class:'grade-absence-list',role:'list',tabindex:0,'aria-label':'欠席者','data-alpha-absent-students':group.classId,
+          },absent.map(row=>el('li',{},row.no?row.no+'番 '+row.name:row.name))))));
     }
     return {session,card};
   });
