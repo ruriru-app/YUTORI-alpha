@@ -612,6 +612,54 @@ test("redo keeps crop dimensions and considers later problems when a higher-prio
   assert.deepEqual(back.redo.noSpace, ["表の大問4"]);
 });
 
+test("redo overflow names only omitted target small questions in registration order", async () => {
+  const {makeReturnPlan, renderReturnPage} = await moduleUnderTest();
+  const pages = [paper(420, 297)];
+  const smallQuestions = prefix => ["x", "y", "z"].map(id => ({id:prefix+id, label:"任意のラベル"}));
+  const redoProblems = [
+    {id:"capacity", page:0, x:.05, y:.05, w:355/420, h:210/297},
+    ...["reserved2","reserved3","reserved4"].map(id => ({id, page:0})),
+    {id:"legacy", page:0, x:.08, y:.1, w:40/420, h:20/297},
+    {id:"no-space", page:0, x:.08, y:.1, w:40/420, h:20/297, subquestions:smallQuestions("a")},
+    {id:"too-tall", page:0, x:.08, y:.1, w:70/420, h:230/297, subquestions:smallQuestions("b")},
+  ];
+  const regions = [
+    ["b3","too-tall","bz"], ["a3","no-space","az"], ["a1","no-space","ax"], ["b1","too-tall","bx"],
+    ["a2","no-space","ay"], ["capacity","capacity"], ["legacy","legacy"],
+  ].map(([id, redoProblemId, redoSubquestionId]) =>
+    ({id, redoProblemId, redoSubquestionId, kind:"answer", page:0, points:2}));
+  const grades = {capacity:"ng", legacy:"ng", a1:"ng", a2:"ok", a3:{mark:"partial", points:1}, b1:"ok", b3:"ng"};
+  const pupil = makeRow("return", grades, {pages});
+  const active = {template:{pages, regions, redoProblems}, cohorts:[{classId:"a", rows:[pupil]}]};
+  const options = {layout:"redo", orientation:"landscape", redoPriorityIds:["too-tall","capacity","no-space","legacy"],
+    redoSectionIds:["capacity","no-space","too-tall"]};
+  const [, back] = makeReturnPlan(active, options);
+  assert.deepEqual(back.redo.noSpace, ["表の大問6"]);
+  assert.deepEqual(back.redo.oversized, ["表の大問7"]);
+  assert.deepEqual(back.redo.omittedQuestions, ["大問6小問1", "大問7小問3"]);
+  const [, partialBack] = makeReturnPlan(active, {...options, redoIncludePartial:true});
+  assert.deepEqual(partialBack.redo.omittedQuestions, ["大問6小問1", "大問6小問3", "大問7小問3"]);
+  const [, legacyBack] = makeReturnPlan(active, {...options, redoSectionIds:["capacity","legacy"]});
+  assert.deepEqual(legacyBack.redo.omittedQuestions, ["大問5"]);
+  const [, clear] = makeReturnPlan(active, {...options, redoSectionIds:[]});
+  assert.deepEqual(clear.redo.omittedQuestions, []);
+
+  const drawing = {save() {}, restore() {}, fillRect() {}, fillText() {}, scale() {}, translate() {}, strokeRect() {}, drawImage() {}};
+  const oldDocument = globalThis.document;
+  globalThis.document = {createElement:() => ({getContext:() => drawing})};
+  const ctx = {media:{crop:async () => ({width:42, height:30})}};
+  try {
+    const full = await renderReturnPage(ctx, active, back);
+    assert.ok(full.warnings.some(text => text.includes("高さに収まりません")));
+    assert.ok(full.warnings.some(text => text.includes("残りのスペースに収まりません")));
+    const preview = await renderReturnPage(ctx, active, back, {suppressRedoOverflowWarnings:true});
+    assert.deepEqual(preview.warnings, ["表の大問1は裏面に収まるよう縮小しました。"]);
+  } finally {
+    globalThis.document = oldDocument;
+  }
+});
+
+
 test("redo keeps unmarked rotated crops at actual size unless their width requires automatic reduction", async () => {
   const {makeReturnPlan, renderReturnPage} = await moduleUnderTest();
   const original = {...paper(297,420), rotation: 90, id: "original"};

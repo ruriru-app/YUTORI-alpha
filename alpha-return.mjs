@@ -157,7 +157,7 @@ function redoSmallQuestions(item, pages, stats, rows) {
     const rate = !stats || !questions.length ? null : questions.length === 1
       ? stats.correctRates[questions[0].id] : groupedCorrectRate(questions, rows);
     return {
-      questions, rate, label: slot?.label || "小問" + (index + 1),
+      questions, rate, number: index + 1, label: slot?.label || "小問" + (index + 1),
       region: validPageRect(pages, slot) ? slot : null,
       hasSmallQuestion: Boolean(slot || questions.some(question => question.redoSubquestionId)),
     };
@@ -210,8 +210,10 @@ function redoItemsForStudent(ranked, row, pages, printRates, includePartial) {
     const relocatedAnswers = new Set(targets.filter(answer => drawnInSmall.has(answer) || !belongsInMajor(answer)));
     const childPrompts = smallQuestions.flatMap(small => !inside.has(small) && small.region ? [small.region] : []);
     const coveredAnswers = allAnswers.filter(answer => !mainAnswers.has(answer) && !relocatedAnswers.has(answer));
+    const questionLabels = [...new Set(selected.map(small =>
+      "大問" + number + (small.hasSmallQuestion ? "小問" + small.number : "")))];
     return [{
-      problem, number, sectionLabel, questions, masks: [...childPrompts, ...coveredAnswers],
+      problem, number, sectionLabel, questionLabels, questions, masks: [...childPrompts, ...coveredAnswers],
       relocatedAnswers: [...relocatedAnswers],
       preserve: [...contained.map(small => small.region), ...mainAnswers], subquestions,
       rateLines: printRates ? redoRateLines(selected, problem.w * pageSize(pages[problem.page]).mmWidth) : [],
@@ -327,6 +329,7 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized, colu
   const oversized = [];
   const noSpace = [];
   const reduced = [];
+  const omittedItems = [];
 
   const candidates = problems.flatMap(item => {
     const geometry = redoProblemGeometry(sourcePages, item);
@@ -336,6 +339,7 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized, colu
     const tooTall = blockHeight * widthScale > contentHeight + redoTolerance;
     if (tooTall && !fitOversized) {
       oversized.push(item.sectionLabel);
+      omittedItems.push(item);
       return [];
     }
     const scale = tooTall ? contentHeight / blockHeight : widthScale;
@@ -390,6 +394,7 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized, colu
       if (!pack(selected)) {
         selected.splice(index, 1);
         noSpace.push(candidate.item.sectionLabel);
+        omittedItems.push(candidate.item);
       }
     }
   }
@@ -409,7 +414,9 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized, colu
     });
     missing += item.missing;
   });
-  return {placements, omitted: oversized.length + noSpace.length, oversized, noSpace, reduced, missing};
+  const omittedQuestions = omittedItems.toSorted((left, right) => left.number - right.number)
+    .flatMap(item => item.questionLabels);
+  return {placements, omitted: omittedItems.length, omittedQuestions, oversized, noSpace, reduced, missing};
 }
 
 export function makeReturnPlan(session, options = {}) {
@@ -1031,7 +1038,7 @@ function selectedRegion(template, kind, id) {
   return id ? regions.find(region => region.id === id) : regions[0];
 }
 
-async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
+async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings, suppressOverflowWarnings) {
   const {row, cohort, widthMm, heightMm, redo} = descriptor;
   const right = widthMm - redoMargin;
   const contentWidth = right - redoMargin;
@@ -1162,11 +1169,11 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
   } finally {
     drawing.restore();
   }
-  if (redo.oversized?.length) {
+  if (!suppressOverflowWarnings && redo.oversized?.length) {
     warnings.push(redo.oversized.join("・") + "は裏面1ページの高さに収まりません。"
       + "「縦に収まらない大問も縮小して載せる」を選ぶか、用紙サイズ・向きを変えてください。");
   }
-  if (redo.noSpace?.length) {
+  if (!suppressOverflowWarnings && redo.noSpace?.length) {
     warnings.push(redo.noSpace.join("・") + "は裏面の残りのスペースに収まりません。"
       + "ほかの大問を対象から外すか、用紙サイズ・向きを変えてください。");
   }
@@ -1186,7 +1193,9 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
   const warnings = [];
 
   if (descriptor.kind === "practice") await drawPractice(drawing, descriptor, density, warnings, options, ctx, session.template);
-  if (descriptor.kind === "redo") await drawRedo(ctx, drawing, canvas, descriptor, session.template, warnings);
+  if (descriptor.kind === "redo") {
+    await drawRedo(ctx, drawing, canvas, descriptor, session.template, warnings, options.suppressRedoOverflowWarnings);
+  }
   if (descriptor.kind !== "test") return {canvas, warnings};
 
   const template = session.template;
@@ -1267,6 +1276,7 @@ function snapshotOptions(options, session) {
   const captured = {
     ...options,
     redoSectionIds: [...options.redoSectionIds],
+    suppressRedoOverflowWarnings: true,
     studentKeys: new Set(options.studentKeys),
     modelQuestionIds: new Set(options.modelQuestionIds),
     excludedPracticeByStudent: new Map([...options.excludedPracticeByStudent].map(([key, ids]) => [key, new Set(ids)])),
@@ -1286,15 +1296,17 @@ export function renderIndividual(ctx, sessionId) {
   const session = state.sessions.find(item => item.id === sessionId);
   const action = (label, onclick, attrs = {}) => el("button", {type: "button", onclick, ...attrs}, label);
   const field = (label, input) => el("label", {class: "field"}, el("span", {}, label), input);
-  const backToList = action("個票出力の一覧へ", () => ctx.go("individual"));
+  const backToList = action("戻る", () => ctx.go("individual"));
   const repairScores = session?.template?.regions?.some(region => region.kind === "score")
-    ? action("得点欄の集計を修正", () => ctx.go("scoreScope", {sessionId, from: "individual"}),
+    ? action("得点集計の修正", () => ctx.go("scoreScope", {sessionId, from: "individual"}),
       {"data-alpha-fix-score-scope": sessionId}) : null;
-  const navigation = repairScores ? [backToList, repairScores] : [backToList];
-  const header = el("header", {class: "page-heading"},
-    el("div", {}, el("h1", {}, "個票出力"), session ? el("p", {}, session.name) : null),
-    sidebar ? null : el("div", {class: "toolbar"}, ...navigation));
-  if (sidebar) sidebar.replaceChildren(...navigation);
+  const navigation = el("div", {class: "return-menu-navigation"}, backToList, repairScores);
+  const info = el("p", {class: "return-output-info", role: "status", hidden: true});
+  const header = el("header", {class: "return-titlebar"},
+    el("div", {class: "return-titlebar-heading"}, el("h1", {}, "個票出力"),
+      session ? el("p", {class: "return-test-name", title: session.name}, session.name) : null),
+    info, sidebar ? null : navigation);
+  if (sidebar) sidebar.replaceChildren(navigation);
   root.append(header);
   if (!session) {
     root.append(el("p", {class: "notice", role: "status"}, "採点データが見つかりません。"));
@@ -1347,7 +1359,8 @@ export function renderIndividual(ctx, sessionId) {
       })));
   const notice = el("p", {class: "notice", role: "status", hidden: true});
   const progress = el("p", {class: "muted", role: "status", hidden: true});
-  const info = el("p", {class: "muted", role: "status"});
+  const omittedNotice = el("p", {class: "return-omitted", role: "status", hidden: true, tabindex: 0,
+    "data-alpha-return-omitted": ""});
   const frame = el("div", {class: "return-stage"});
   const currentStudent = el("strong", {});
   const studentSummary = el("summary", {}, "プレビューする児童　", currentStudent);
@@ -1376,9 +1389,9 @@ export function renderIndividual(ctx, sessionId) {
     refresh(null, value === "redo");
   });
   const paperChoice = buttonChoices("用紙サイズ", returnPapers.map(size => [size, size]),
-    "data-alpha-return-paper", value => changePaperSetting("paper", value));
+    "data-alpha-return-paper", value => changePaperSetting("paper", value), true);
   const orientationChoice = buttonChoices("用紙の向き", [["portrait", "縦"], ["landscape", "横"]],
-    "data-alpha-return-orientation", value => changePaperSetting("orientation", value));
+    "data-alpha-return-orientation", value => changePaperSetting("orientation", value), true);
   const duplexPair = checkChoice("奇数ページの末尾に白紙を入れて児童ごとに表裏をそろえる", false, value => {
     options.pairDuplex = value;
     refresh();
@@ -1497,9 +1510,9 @@ export function renderIndividual(ctx, sessionId) {
       practiceChoice,
       practiceControls) : null);
   const preview = el("section", {class: "panel return-preview"},
-    el("div", {class: "return-preview-heading"}, el("h2", {}, "返却用PDFプレビュー"), sidebar ? null : downloadButton),
-    previewNavigation,
-    info, practiceChoices, notice, progress, frame);
+    el("div", {class: "return-preview-heading"}, el("h2", {}, "返却PDFプレビュー"), previewNavigation,
+      sidebar ? null : downloadButton),
+    omittedNotice, practiceChoices, notice, progress, frame);
   if (sidebar) {
     sidebar.append(downloadButton, optionsForm);
     root.append(preview);
@@ -1527,8 +1540,8 @@ export function renderIndividual(ctx, sessionId) {
       choices.map(([value, label]) => el("option", {value}, label)));
   }
 
-  function buttonChoices(label, choices, attribute, change) {
-    return el("div", {class: "field"}, el("span", {}, label),
+  function buttonChoices(label, choices, attribute, change, inline = false) {
+    return el("div", {class: inline ? "field return-field-inline" : "field"}, el("span", {}, label),
       el("div", {class: "return-option-buttons", role: "group", "aria-label": label},
         choices.map(([value, text]) => action(text, () => change(value), {value, [attribute]: value}))));
   }
@@ -1781,6 +1794,7 @@ export function renderIndividual(ctx, sessionId) {
     }
 
     currentStudent.textContent = groupLabel(page.cohort, page.row);
+    studentSummary.title = currentStudent.textContent;
     for (const [key, button] of studentButtons) button.setAttribute("aria-pressed", String(key === page.key));
     const focusedPageButton = pageNav.contains(pageNav.ownerDocument.activeElement);
     const buttons = pagesByStudent.get(page.key).map(index => {
@@ -1830,7 +1844,13 @@ export function renderIndividual(ctx, sessionId) {
     renderPreviewNavigation(page);
     downloadButton.disabled = !page || busy;
     paintNotice([]);
+    const omitted = page?.redo?.omittedQuestions ?? [];
+    const omittedText = omitted.length ? "収まらなかった問題：" + omitted.join("、") : "";
+    omittedNotice.hidden = !omittedText;
+    omittedNotice.textContent = omittedText;
+    omittedNotice.title = omittedText;
     renderPracticeOptions(page);
+    info.hidden = false;
     if (!page) {
       info.textContent = "出力する児童を選択してください。";
       frame.replaceChildren();
@@ -1887,11 +1907,10 @@ export function renderIndividual(ctx, sessionId) {
       }
       const pdf = buildReturnPdf(images);
       ctx.download(pdf, fileSafeName(session.name) + " 返却用.pdf", "application/pdf");
-      if (warnings.size) {
-        progress.textContent = "PDFを保存しました。 " + [...warnings].join(" ");
-      } else {
-        progress.textContent = "返却用PDFを保存しました。";
-      }
+      const withOmissions = sheets.filter(page => page.redo?.omittedQuestions?.length).length;
+      progress.textContent = ["返却用PDFを保存しました。",
+        withOmissions ? "解き直しに未掲載の問題がある児童 " + withOmissions + "人。" : "",
+        ...warnings].filter(Boolean).join(" ");
     } catch (error) {
       progress.textContent = "";
       progress.hidden = true;

@@ -213,6 +213,16 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await click('返却用PDFを作成');
     await waitText('用紙と面付け');
     assert.equal(await evaluate("document.querySelector('.workspace-sidebar .return-settings') !== null && document.querySelector('.workspace-main .return-preview') !== null"),true);
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    assert.equal(await evaluate(`(() => {
+      const panel = document.querySelector('.return-preview').getBoundingClientRect();
+      const controls = document.querySelector('.return-preview-heading').getBoundingClientRect();
+      const pages = document.querySelector('.return-page-nav');
+      const pageRight = pages.getBoundingClientRect().right;
+      return controls.right <= panel.right && document.documentElement.scrollWidth <= innerWidth
+        && [...pages.querySelectorAll('button')].every(button => button.getBoundingClientRect().right <= pageRight);
+    })()`), true);
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     const previewLabel=()=>evaluate("document.querySelector('.return-stage canvas')?.getAttribute('aria-label')");
     const selectedSide=()=>evaluate("document.querySelector('[data-alpha-return-side][aria-pressed=true]')?.dataset.alphaReturnSide");
     const pickPreviewStudent=async name=>{
