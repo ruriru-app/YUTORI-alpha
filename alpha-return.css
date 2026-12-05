@@ -318,7 +318,7 @@
 
 .return-titlebar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: .25rem .85rem;
   flex-wrap: wrap;
   min-width: 0;
@@ -330,6 +330,15 @@
   align-items: baseline;
   gap: .75rem;
   min-width: 0;
+}
+
+.return-titlebar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .25rem .55rem;
+  min-width: 0;
+  margin-inline-start: auto;
 }
 
 .return-titlebar-heading h1 {
@@ -374,7 +383,7 @@
 
 .return-preview-navigation {
   display: flex;
-  flex: 1 1 23.5rem;
+  flex: 1 1 19rem;
   align-items: flex-start;
   gap: .37rem;
   min-width: 0;
@@ -416,17 +425,9 @@
   overflow-wrap: anywhere;
 }
 
-.return-page-actions {
-  display: flex;
-  align-items: flex-start;
-  gap: .35rem;
-  min-width: 0;
-  max-width: calc(100% - 6rem);
-  margin-inline-start: auto;
-}
-
 .return-page-nav {
   flex: 0 1 auto;
+  max-width: 60%;
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: thin;
@@ -581,8 +582,7 @@
     flex-wrap: wrap;
   }
 
-  .return-page-actions {
-    flex-wrap: wrap;
+  .return-page-nav {
     max-width: 100%;
   }
 }

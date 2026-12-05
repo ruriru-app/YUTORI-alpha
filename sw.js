@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yutori-alpha-v1.5.32';
+const CACHE_NAME = 'yutori-alpha-v1.5.33';
 const PREFIX = 'yutori-alpha-';
 const files = [
   './','./index.html','./alpha.css','./alpha-import.css','./alpha-return.css','./alpha-app.mjs','./alpha-media.mjs',

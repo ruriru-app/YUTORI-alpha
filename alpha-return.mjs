@@ -1306,7 +1306,7 @@ export function renderIndividual(ctx, sessionId) {
   const header = el("header", {class: "return-titlebar"},
     el("div", {class: "return-titlebar-heading"}, el("h1", {}, "個票出力"),
       session ? el("p", {class: "return-test-name", title: session.name}, session.name) : null),
-    info, sidebar ? null : navigation);
+    sidebar ? null : navigation);
   if (sidebar) sidebar.replaceChildren(...(navigation.childElementCount ? [navigation] : []));
   root.append(header);
   if (!session) {
@@ -1371,8 +1371,8 @@ export function renderIndividual(ctx, sessionId) {
     studentSummary, previewStudentList);
   const pageNav = el("div", {class: "return-page-nav toolbar", role: "group", "aria-label": "プレビューするページ"});
   const downloadButton = action("返却用PDFを保存", exportPdf, {class: "primary return-save-pdf", disabled: true});
-  const previewNavigation = el("div", {class: "return-preview-navigation"}, studentPicker,
-    el("div", {class: "return-page-actions"}, pageNav, downloadButton));
+  header.append(el("div", {class: "return-titlebar-actions"}, info, downloadButton));
+  const previewNavigation = el("div", {class: "return-preview-navigation", hidden: true}, studentPicker, pageNav);
   const practiceChoices = el("details", {class: "return-practice-choices", hidden: true},
     el("summary", {}, "この児童の練習に載せる語句"));
   const practiceList = el("div", {class: "return-checklist"});
@@ -1787,6 +1787,7 @@ export function renderIndividual(ctx, sessionId) {
   }
 
   function renderPreviewNavigation(page) {
+    previewNavigation.hidden = !page;
     studentPicker.hidden = !page;
     pageNav.hidden = !page;
     if (!page) {
