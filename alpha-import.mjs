@@ -748,7 +748,7 @@ function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria) {
     fields.push(
       criterionChoices('集計する観点', '全観点'),
       select(ctx, '集計するページ', [['', '全ページ'], ...draft.pages.map((_, index) => [index, `${index + 1}ページ目`])],
-        region.scope, (scope) => { region.scope = scope === '' ? '' : Number(scope); }));
+        region.scope === 'all' ? '' : region.scope, (scope) => { region.scope = scope === '' ? '' : Number(scope); }));
   }
   const coordinates = [['x', '左'], ['y', '上'], ['w', '幅'], ['h', '高さ']].map(([key, label]) =>
     input(ctx, `${label}（%）`, Number((region[key] * 100).toFixed(2)), (control) => {
@@ -1538,7 +1538,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
       if (basicRegion) Object.assign(basicRegion, rectangle);
       else draft.regions.push({
         id: ctx.uid(), page: pageIndex, kind: basicTarget.kind, label: basicTarget.label, ...rectangle,
-        criterion: basicTarget.criterion ?? '', scope: basicTarget.id === 'criterion' ? pageIndex : '',
+        criterion: basicTarget.criterion ?? '', scope: basicTarget.kind === 'score' ? pageIndex : '',
       });
       changes.repaint();
       return;

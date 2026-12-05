@@ -1256,3 +1256,44 @@ test('deleting the only small question preserves the major and saves a count of 
   assert.deepEqual(context.state.templates[0].redoProblems, [{ id: 'major', page: 0, label: '表の大問1', ...bounds, subquestions: [] }]);
   assert.deepEqual(context.state.templates[0].regions, []);
 });
+
+test('new total score boxes default to the placement page for drag and numeric registration', async () => {
+  const template = { id: 'test', name: '両面テスト', subject: '', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }], regions: [] };
+  const context = viewContext({ templates: [template] });
+  const total = () => context.root.find((node) => node.attrs['data-alpha-basic-target'] === 'total');
+  const scope = () => context.root.find((node) =>
+    node.tag === 'label' && node.children[0]?.textContent === '集計するページ')?.find((node) => node.tag === 'select');
+  renderTemplate(context, 'test');
+
+  await total().fire('click');
+  await drawOnOriginal(context);
+  assert.equal(scope().value, '0');
+
+  await context.root.find((node) => node.attrs['data-alpha-placement-page'] === '1').fire('click');
+  await total().fire('click');
+  await control(context, 'button', '位置を入力して登録').fire('click');
+  assert.equal(scope().value, '1');
+
+  await control(context, 'button', '原本を保存').fire('click');
+  assert.deepEqual(context.state.templates[0].regions.map(({ kind, page, scope, criterion }) => [kind, page, scope, criterion]),
+    [['score', 0, 0, ''], ['score', 1, 1, '']]);
+});
+
+test('moving an existing all-page total box displays and keeps its original scope', async () => {
+  for (const legacy of [{}, { scope: '' }, { scope: 'all' }]) {
+    const total = { id: 'total', kind: 'score', label: '合計点', criterion: '', page: 0, ...legacy,
+      x: .1, y: .2, w: .1, h: .1 };
+    const template = { id: 'test', name: '両面テスト', subject: '', grade: '', criteria: [],
+      pages: [originalPage, { ...originalPage, id: 'back' }], regions: [total] };
+    const context = viewContext({ templates: [template] });
+    renderTemplate(context, 'test');
+    await context.root.find((node) => node.attrs['data-alpha-basic-target'] === 'total').fire('click');
+    await drawOnOriginal(context);
+    const scope = context.root.find((node) =>
+      node.tag === 'label' && node.children[0]?.textContent === '集計するページ')?.find((node) => node.tag === 'select');
+    assert.equal(scope.value, '');
+    await control(context, 'button', '原本を保存').fire('click');
+    assert.deepEqual(context.state.templates[0].regions, [{ ...total, x: .2, y: .25, w: .25, h: .25 }]);
+  }
+});

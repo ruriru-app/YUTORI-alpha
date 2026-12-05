@@ -833,10 +833,14 @@ export function renderIndividual(ctx, sessionId) {
   const action = (label, onclick, attrs = {}) => el("button", {type: "button", onclick, ...attrs}, label);
   const field = (label, input) => el("label", {class: "field"}, el("span", {}, label), input);
   const backToList = action("個票出力の一覧へ", () => ctx.go("individual"));
+  const repairScores = session?.template?.regions?.some(region => region.kind === "score")
+    ? action("得点欄の集計を修正", () => ctx.go("scoreScope", {sessionId, from: "individual"}),
+      {"data-alpha-fix-score-scope": sessionId}) : null;
+  const navigation = repairScores ? [backToList, repairScores] : [backToList];
   const header = el("header", {class: "page-heading"},
     el("div", {}, el("h1", {}, "個票出力"), session ? el("p", {}, session.name) : null),
-    sidebar ? null : backToList);
-  if (sidebar) sidebar.replaceChildren(backToList);
+    sidebar ? null : el("div", {class: "toolbar"}, ...navigation));
+  if (sidebar) sidebar.replaceChildren(...navigation);
   root.append(header);
   if (!session) {
     root.append(el("p", {class: "notice", role: "status"}, "採点データが見つかりません。"));
@@ -868,6 +872,8 @@ export function renderIndividual(ctx, sessionId) {
   let viewIndex = 0;
   let viewRevision = 0;
   let busy = false;
+  const pagesByStudent = new Map();
+  const studentButtons = new Map();
 
   const studentList = el("div", {class: "return-checklist"});
   const modelList = el("div", {class: "return-checklist"},
@@ -882,9 +888,13 @@ export function renderIndividual(ctx, sessionId) {
   const progress = el("p", {class: "muted", role: "status", hidden: true});
   const info = el("p", {class: "muted", role: "status"});
   const frame = el("div", {class: "return-stage"});
-  const back = action("前へ", () => move(viewIndex - 1), {"aria-label": "前のページ"});
-  const next = action("次へ", () => move(viewIndex + 1), {"aria-label": "次のページ"});
-  const pageSelect = el("select", {"aria-label": "プレビューするページ", onchange: event => move(Number(event.target.value))});
+  const currentStudent = el("strong", {});
+  const studentSummary = el("summary", {}, "プレビューする児童　", currentStudent);
+  const previewStudentList = el("div", {class: "return-student-options", role: "group", "aria-label": "プレビューする児童"});
+  const studentPicker = el("details", {class: "return-student-picker", "data-alpha-return-student-picker": ""},
+    studentSummary, previewStudentList);
+  const pageNav = el("div", {class: "return-page-nav toolbar", role: "group", "aria-label": "プレビューするページ"});
+  const previewNavigation = el("div", {class: "return-preview-navigation", hidden: true}, studentPicker, pageNav);
   const practiceChoices = el("details", {class: "return-practice-choices", hidden: true},
     el("summary", {}, "この児童の練習に載せる語句"));
   const practiceList = el("div", {class: "return-checklist"});
@@ -992,7 +1002,7 @@ export function renderIndividual(ctx, sessionId) {
       practiceControls) : null);
   const preview = el("section", {class: "panel return-preview"},
     el("div", {class: "return-preview-heading"}, el("h2", {}, "返却用PDFプレビュー"), sidebar ? null : downloadButton),
-    el("div", {class: "return-page-nav toolbar"}, back, pageSelect, next),
+    previewNavigation,
     info, practiceChoices, notice, progress, frame);
   if (sidebar) {
     sidebar.append(downloadButton, optionsForm);
@@ -1058,16 +1068,12 @@ export function renderIndividual(ctx, sessionId) {
   function refresh(sourcePage = null, showPractice = false) {
     const previous = plan[viewIndex];
     plan = makeReturnPlan(session, options);
-    const samePage = plan.findIndex(page => page.key === previous?.key
-      && page.side === previous.side && page.kind === previous.kind);
-    if (samePage !== -1) viewIndex = samePage;
-    const sameStudent = plan.find(page => page.key === previous?.key) ?? plan[0];
-    if (sameStudent && (sourcePage != null || showPractice)) {
-      const target = plan.findIndex(page => page.key === sameStudent.key
-        && (showPractice ? page.side === 2 : page.pages.includes(sourcePage)));
-      if (target !== -1) viewIndex = target;
-    }
-    viewIndex = Math.max(0, Math.min(viewIndex, plan.length - 1));
+    rebuildPreviewStudents();
+    const studentPages = pagesByStudent.get(previous?.key) ?? pagesByStudent.values().next().value ?? [];
+    const settingsPage = studentPages.find(index =>
+      showPractice ? plan[index].side === 2 : sourcePage != null && plan[index].pages.includes(sourcePage));
+    const previousSide = studentPages.find(index => plan[index].side === previous?.side);
+    viewIndex = settingsPage ?? previousSide ?? studentPages[0] ?? 0;
     const redoMode = options.layout === "redo";
     layoutChoice.disabled = Boolean(options.practice);
     paperChoice.disabled = redoMode;
@@ -1081,13 +1087,56 @@ export function renderIndividual(ctx, sessionId) {
     practiceControls.hidden = !options.practice;
     if (modelDetails) modelDetails.hidden = !options.model;
     if (statsDetails) statsDetails.hidden = !options.correctRate && !options.averages;
-    pageSelect.replaceChildren(...plan.map((page, index) =>
-      el("option", {value: index}, (index + 1) + "　" + groupLabel(page.cohort, page.row) + "・" + returnPageLabel(page))));
     void renderPreview();
   }
 
+  function rebuildPreviewStudents() {
+    pagesByStudent.clear();
+    studentButtons.clear();
+    for (const [index, {key}] of plan.entries()) {
+      if (!pagesByStudent.has(key)) pagesByStudent.set(key, []);
+      pagesByStudent.get(key).push(index);
+    }
+    for (const [key, pages] of pagesByStudent) {
+      const {cohort, row} = plan[pages[0]];
+      const button = action(groupLabel(cohort, row), () => {
+        const selectedSide = plan[viewIndex]?.side;
+        const sameSide = pages.find(index => plan[index].side === selectedSide);
+        studentPicker.open = false;
+        studentSummary.focus({preventScroll: true});
+        move(sameSide ?? pages[0]);
+      }, {"data-alpha-return-student": key});
+      studentButtons.set(key, button);
+    }
+    previewStudentList.replaceChildren(...studentButtons.values());
+  }
+
+  function renderPreviewNavigation(page) {
+    previewNavigation.hidden = !page;
+    studentPicker.hidden = !page;
+    if (!page) {
+      studentPicker.open = false;
+      pageNav.replaceChildren();
+      return;
+    }
+
+    currentStudent.textContent = groupLabel(page.cohort, page.row);
+    for (const [key, button] of studentButtons) button.setAttribute("aria-pressed", String(key === page.key));
+    const focusedPageButton = pageNav.contains(pageNav.ownerDocument.activeElement);
+    const buttons = pagesByStudent.get(page.key).map(index => {
+      const {side} = plan[index];
+      return action(side + "ページ目", () => move(index), {
+        "data-alpha-return-side": side, "aria-pressed": String(index === viewIndex),
+        title: returnPageLabel(plan[index]),
+      });
+    });
+    pageNav.replaceChildren(...buttons);
+    if (focusedPageButton) buttons.find(button => button.getAttribute("aria-pressed") === "true").focus({preventScroll: true});
+  }
+
   function move(index) {
-    viewIndex = Math.max(0, Math.min(index, plan.length - 1));
+    if (!plan[index] || viewIndex === index) return;
+    viewIndex = index;
     void renderPreview();
   }
 
@@ -1118,10 +1167,7 @@ export function renderIndividual(ctx, sessionId) {
       prior.width = 1;
       prior.height = 1;
     }
-    pageSelect.disabled = !page;
-    pageSelect.value = String(viewIndex);
-    back.disabled = !page || viewIndex === 0;
-    next.disabled = !page || viewIndex + 1 >= plan.length;
+    renderPreviewNavigation(page);
     downloadButton.disabled = !page || busy;
     paintNotice([]);
     renderPracticeOptions(page);
@@ -1131,8 +1177,7 @@ export function renderIndividual(ctx, sessionId) {
       return;
     }
 
-    const people = new Set(plan.map(item => item.key)).size;
-    info.textContent = people + "人・" + (viewIndex + 1) + " / " + plan.length + "ページ　"
+    info.textContent = "出力 " + pagesByStudent.size + "人・全" + plan.length + "ページ　"
       + numberLabel(page.widthMm) + " × " + numberLabel(page.heightMm) + " mm";
     frame.replaceChildren(el("p", {class: "muted"}, "プレビューを作成しています…"));
     try {

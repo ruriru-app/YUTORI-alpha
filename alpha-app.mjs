@@ -5,6 +5,7 @@ import {formatRoster,parseRoster,preserveRosterReading,updateRosterReadings} fro
 import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows} from './alpha-import.mjs';
 import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
+import {renderScoreScopeSettings} from './alpha-score-settings.mjs';
 import {loadPaletteSettings,paletteSettingFields,savePaletteSettings} from './alpha-palette-settings.mjs';
 import {annotationStampMaxLength,loadAnnotationStamps,saveAnnotationStamps} from './alpha-stamp-settings.mjs';
 
@@ -251,7 +252,10 @@ function renderGradingHome({root,sidebar}) {
         session.year?badge(session.year+'年度'):null,
         created?el('time',{class:'muted',datetime:created.iso},'作成 '+created.label):null),
       el('div',{class:'toolbar'},button('クラスを追加',()=>go('newSession',{templateId:session.template.id,sessionId:session.id})),
-        gradeSelected,remove));
+        gradeSelected,
+        session.template.regions.some(region=>region.kind==='score')?
+          button('得点欄の集計を修正',()=>go('scoreScope',{sessionId:session.id}),{'data-alpha-fix-score-scope':session.id}):null,
+        remove));
     for (const group of session.cohorts) {
       const complete=group.rows.filter(row=>studentResult(session.template,row).status==='complete').length;
       const count=group.rows.filter(row=>!row.absent).length;
@@ -602,14 +606,15 @@ const views={
   lateAnswers:(ctx,args)=>renderLateAnswers(ctx,args.sessionId,args.classId),
   grade:(ctx,args)=>renderGrade(ctx,args.sessionId,args.classIds ?? args.classId),
   individual:(ctx,args)=>args.sessionId?renderIndividual(ctx,args.sessionId):renderIndividualHome(ctx),
+  scoreScope:renderScoreScopeSettings,
   csv:renderCsv,
   classes:(ctx,args)=>renderClasses(ctx,args.id),
 };
-const navSection={template:'templates',newSession:'grading',assign:'grading',lateAnswers:'grading',grade:'grading'};
+const navSection={template:'templates',newSession:'grading',assign:'grading',lateAnswers:'grading',grade:'grading',scoreScope:'grading'};
 
 const sideTitles={
   templates:'絞り込み・並べ替え',template:'原本の設定',grading:'採点メニュー',newSession:'採点の準備',
-  assign:'確認と修正',lateAnswers:'欠席者の答案を追加',grade:'採点の操作',individual:'個票出力メニュー',csv:'出力の設定',classes:'設定メニュー',
+  assign:'確認と修正',lateAnswers:'欠席者の答案を追加',grade:'採点の操作',individual:'個票出力メニュー',scoreScope:'得点欄の集計',csv:'出力の設定',classes:'設定メニュー',
 };
 let sidebarCollapsed=false;
 
@@ -646,7 +651,7 @@ function go(view,args={}) {
   const {frame,root,sidebar}=makeWorkspace(view);
   workspace.replaceChildren(frame);
   for (const item of document.querySelectorAll('.main-nav [data-route]')) {
-    if (item.dataset.route===(navSection[view]||view)) item.setAttribute('aria-current','page');
+    if (item.dataset.route===(view==='scoreScope' && args.from==='individual' ? 'individual' : navSection[view]||view)) item.setAttribute('aria-current','page');
     else item.removeAttribute('aria-current');
   }
   const ctx={root,sidebar,get state(){ return state; },el,uid,media,go,message,
