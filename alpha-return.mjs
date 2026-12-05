@@ -190,6 +190,7 @@ const redoRateLineHeight = 4;
 const redoGap = 5;
 const redoAnswerGap = 2.5;
 const redoTolerance = 1e-7;
+const redoMaskPaddingMm = .6;
 
 function relativeAnswerOutline(region, answer, size) {
   if (answer.page !== region.page
@@ -868,14 +869,17 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
     }
     if (!masks.length) return;
     const {mmWidth, mmHeight} = pageSize(page);
+    const padX = redoMaskPaddingMm / mmWidth;
+    const padY = redoMaskPaddingMm / mmHeight;
     drawing.save();
     drawing.fillStyle = "#fff";
     for (const mask of masks) {
       if (mask.page !== region.page) continue;
-      const left = Math.max(region.x, mask.x);
-      const top = Math.max(region.y, mask.y);
-      const right = Math.min(region.x + region.w, mask.x + mask.w);
-      const bottom = Math.min(region.y + region.h, mask.y + mask.h);
+      // The original's printed stroke can extend past its registered rectangle.
+      const left = Math.max(region.x, mask.x - padX);
+      const top = Math.max(region.y, mask.y - padY);
+      const right = Math.min(region.x + region.w, mask.x + mask.w + padX);
+      const bottom = Math.min(region.y + region.h, mask.y + mask.h + padY);
       if (right <= left || bottom <= top) continue;
       drawing.fillRect(x + (left - region.x) * mmWidth, y + (top - region.y) * mmHeight,
         (right - left) * mmWidth, (bottom - top) * mmHeight);

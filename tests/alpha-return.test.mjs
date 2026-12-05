@@ -690,6 +690,21 @@ test("redo prints only the wrong registered small question beneath its common pr
   assert.ok(major.masks.some(mask => mask.id === "s1"));
   assert.ok(major.masks.some(mask => mask.id === "s2"));
   assert.ok(major.subquestionCrops[0].y > major.y + major.h);
+
+  const {renderReturnPage} = await moduleUnderTest();
+  const fills = [];
+  const drawing = {save() {}, restore() {}, scale() {}, drawImage() {}, fillText() {}, strokeRect() {},
+    fillRect(...bounds) { fills.push(bounds); }};
+  const priorDocument = globalThis.document;
+  globalThis.document = {createElement: () => ({getContext: () => drawing})};
+  try {
+    await renderReturnPage({media: {crop: async () => ({width: 200, height: 100})}}, active, plan[1]);
+    const maskedTop = fills[1][1];
+    const originalTop = major.y + (subquestions[0].y - problem.y) * 297;
+    assert.ok(maskedTop < originalTop - .5, "mask includes the visible edge of the printed frame");
+  } finally {
+    globalThis.document = priorDocument;
+  }
 });
 
 test("redo without a registered small prompt keeps only the incorrect answer as a fallback", async () => {
