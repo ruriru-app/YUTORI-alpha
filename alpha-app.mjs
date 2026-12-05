@@ -186,14 +186,21 @@ function saveCurrentState() {
   return pendingRecordChange ? pendingRecordChange.then(()=>store.save(state)) : store.save(state);
 }
 
-async function commitSessionChange(session,nextSession) {
+async function commitSessionChange(session,nextSession,{original,nextOriginal}={}) {
   while (pendingRecordChange) await pendingRecordChange;
   const owner=state;
   if (!owner.sessions.includes(session) || session.id!==nextSession.id) {
     throw new Error('この採点記録が更新されました。採点一覧から開き直してください。');
   }
+  if (original && (!owner.templates.includes(original) || original.id!==nextOriginal?.id || original.id!==session.template.id)) {
+    throw new Error('元の原本が更新されました。採点一覧から開き直してください。');
+  }
   const sessions=owner.sessions.map(item=>item===session?nextSession:item);
-  const saving=Promise.resolve().then(()=>store.save({...owner,sessions})).then(()=>{owner.sessions=sessions;});
+  const templates=original?owner.templates.map(item=>item===original?nextOriginal:item):owner.templates;
+  const saving=Promise.resolve().then(()=>store.save({...owner,sessions,templates})).then(()=>{
+    owner.sessions=sessions;
+    owner.templates=templates;
+  });
   pendingRecordChange=saving.catch(()=>{}).finally(()=>{pendingRecordChange=null;});
   await pendingRecordChange;
   await saving;
