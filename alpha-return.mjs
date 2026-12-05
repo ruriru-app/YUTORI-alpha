@@ -605,11 +605,48 @@ const markAssets = {
 const cachedMarks = new Map();
 const markOpacity = 0.55;
 
+function markInkBounds(image) {
+  const {naturalWidth: width, naturalHeight: height} = image;
+  if (!width || !height) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  try {
+    const drawing = canvas.getContext("2d", {willReadFrequently: true});
+    drawing.drawImage(image, 0, 0);
+    const {data} = drawing.getImageData(0, 0, width, height);
+    let left = width;
+    let top = height;
+    let right = -1;
+    let bottom = -1;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (data[(y * width + x) * 4 + 3] === 0) continue;
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = y;
+      }
+    }
+    return right < left ? null : {x: left, y: top, w: right - left + 1, h: bottom - top + 1};
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
+
 function loadMark(mark) {
   if (!cachedMarks.has(mark)) {
     const image = new Image();
     cachedMarks.set(mark, new Promise(resolve => {
-      image.onload = () => resolve(image);
+      image.onload = () => {
+        try {
+          const ink = markInkBounds(image);
+          resolve(ink ? {image, ink} : null);
+        } catch {
+          resolve(null);
+        }
+      };
       image.onerror = () => resolve(null);
       image.src = new URL("./assets/" + markAssets[mark][0], import.meta.url).href;
     }));
@@ -636,23 +673,38 @@ function clipTo(drawing, rect) {
   drawing.clip();
 }
 
-function drawMark(drawing, mark, image, rect, density) {
-  const extent = Math.min(Math.max(rect.w * 0.38, rect.h * 0.78), 13 * density);
-  const centerX = rect.x + rect.w / 2;
-  const centerY = rect.y + rect.h / 2;
-  drawing.save();
-  drawing.globalAlpha = markOpacity;
-  if (image) {
-    const {x, y, w, h} = fitImage(image.naturalWidth, image.naturalHeight, {
-      x: centerX - extent / 2, y: centerY - extent / 2, w: extent, h: extent,
-    });
-    drawing.drawImage(image, x, y, w, h);
+function drawGlyphMark(drawing, glyph, rect) {
+  drawing.fillStyle = "#ec0014";
+  drawing.textAlign = "left";
+  drawing.textBaseline = "alphabetic";
+  drawing.font = "700 100px " + printFont;
+  const {actualBoundingBoxLeft: left, actualBoundingBoxRight: right,
+    actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent} = drawing.measureText(glyph);
+  const inkWidth = left + right;
+  const inkHeight = ascent + descent;
+  if (inkWidth > 0 && inkHeight > 0) {
+    const fitted = fitImage(inkWidth, inkHeight, rect);
+    const scale = fitted.w / inkWidth;
+    drawing.translate(fitted.x, fitted.y);
+    drawing.scale(scale, scale);
+    drawing.fillText(glyph, left, ascent);
   } else {
-    drawing.fillStyle = "#ec0014";
-    drawing.font = "700 " + extent + "px " + printFont;
+    drawing.font = "700 " + Math.min(rect.w, rect.h) + "px " + printFont;
     drawing.textAlign = "center";
     drawing.textBaseline = "middle";
-    drawing.fillText(markAssets[mark][1], centerX, centerY);
+    drawing.fillText(glyph, rect.x + rect.w / 2, rect.y + rect.h / 2);
+  }
+}
+
+function drawMark(drawing, mark, asset, rect) {
+  drawing.save();
+  drawing.globalAlpha = markOpacity;
+  if (asset) {
+    const {image, ink} = asset;
+    const {x, y, w, h} = fitImage(ink.w, ink.h, rect);
+    drawing.drawImage(image, ink.x, ink.y, ink.w, ink.h, x, y, w, h);
+  } else {
+    drawGlyphMark(drawing, markAssets[mark][1], rect);
   }
   drawing.restore();
 }
@@ -864,10 +916,13 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
   const right = widthMm - redoMargin;
   const contentWidth = right - redoMargin;
   const titleWidth = Math.min(31, contentWidth * .23);
-  const nameWidth = contentWidth * .43;
   const headerGap = 3.5;
   const headingY = redoMargin + 3.3;
+  const headingFont = "700 6.5px " + printFont;
   const instructionX = redoMargin + titleWidth + headerGap;
+  const showInstruction = redo.placements.length > 0 || redo.omitted > 0;
+  const instructionWidth = showInstruction ? Math.min(64, contentWidth * .36) : 0;
+  const nameWidth = right - instructionX - instructionWidth - headerGap;
   const maxEdge = Math.max(canvas.width, canvas.height);
   drawing.save();
 
@@ -923,14 +978,17 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
     drawing.lineWidth = .36;
     drawing.textAlign = "left";
     drawing.textBaseline = "middle";
-    drawing.font = "700 6.5px " + printFont;
+    drawing.font = headingFont;
     drawing.fillText("解き直し", redoMargin, headingY, titleWidth);
-    if (redo.placements.length || redo.omitted) {
-      drawing.font = "3.6px " + printFont;
-      drawing.fillText("▢に解き直しをしましょう", instructionX, headingY, right - nameWidth - headerGap - instructionX);
+    if (showInstruction) {
+      const squareSize = 5.5;
+      const squareAndGap = squareSize + 1.5;
+      drawing.strokeRect(instructionX, headingY - squareSize / 2, squareSize, squareSize);
+      drawing.font = "4.8px " + printFont;
+      drawing.fillText("に解き直しをしましょう", instructionX + squareAndGap, headingY, instructionWidth - squareAndGap);
     }
     drawing.textAlign = "right";
-    drawing.font = "600 4.15px " + printFont;
+    drawing.font = headingFont;
     drawing.fillText(groupLabel(cohort, row), right, headingY, nameWidth);
     drawing.textAlign = "left";
     drawing.textBaseline = "top";
@@ -1008,7 +1066,7 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
       if (!hasArea(rect)) continue;
       if (region.kind === "answer") {
         const grade = row.grades?.[region.id];
-        if (resultMarks.has(grade?.mark)) drawMark(drawing, grade.mark, images[grade.mark], rect, density);
+        if (resultMarks.has(grade?.mark)) drawMark(drawing, grade.mark, images[grade.mark], rect);
         for (const note of grade?.notes ?? []) drawAnswerAnnotation(drawing, note, annotationBounds);
       } else if (region.kind === "score") {
         drawScore(drawing, rect, scoreForRegion(template, row, region).points, density);

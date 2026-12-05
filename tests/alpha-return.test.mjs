@@ -521,7 +521,7 @@ test("redo renders the unmarked, rotated original at physical scale and warns wh
   const descriptor = makeReturnPlan(active, {layout: "redo"})[1];
   const crops = [];
   const drawn = [];
-  const drawing = {save() {}, restore() {}, fillRect() {}, fillText() {}, scale() {},
+  const drawing = {save() {}, restore() {}, fillRect() {}, fillText() {}, scale() {}, strokeRect() {},
     drawImage(crop, ...bounds) { drawn.push([crop, ...bounds]); }};
   const priorDocument = globalThis.document;
   globalThis.document = {createElement: () => ({getContext: () => drawing})};
@@ -623,10 +623,11 @@ test("redo outlines contained answers and appends only linked original answer cr
   assert.ok(outside[2] > 91 && outside[2] < 96);
   assert.equal(otherPage[2], outside[2]);
   assert.ok(otherPage[1] > outside[1] + 20);
-  assert.deepEqual(outlines[0].map(n => Math.round(n * 100) / 100), [20, 37, 40, 30]);
-  assert.deepEqual(outlines.slice(1), [outside.slice(1), otherPage.slice(1)]);
+  assert.deepEqual(outlines[0].slice(2), [5.5, 5.5]);
+  assert.deepEqual(outlines[1].map(n => Math.round(n * 100) / 100), [20, 37, 40, 30]);
+  assert.deepEqual(outlines.slice(2), [outside.slice(1), otherPage.slice(1)]);
 
-  const titles = text.filter(([label]) => ["解き直し", "▢に解き直しをしましょう", "3組　7番　児童"].includes(label));
+  const titles = text.filter(([label]) => ["解き直し", "に解き直しをしましょう", "3組　7番　児童"].includes(label));
   assert.equal(titles.length, 3);
   assert.ok(titles.every(([, , y]) => y === titles[0][2]));
   assert.ok(titles[0][1] + titles[0][3] < titles[1][1]);
@@ -636,9 +637,11 @@ test("redo outlines contained answers and appends only linked original answer cr
 test("an A4 statistics-only redo back keeps the name and heading without a writing instruction", async () => {
   const {renderReturnPage} = await moduleUnderTest();
   const text = [];
+  const boxes = [];
   const drawing = {
     save() {}, restore() {}, scale() {}, fillRect() {},
-    fillText(value, x, y, width) { text.push({value, x, y, width, align:this.textAlign}); },
+    fillText(value, x, y, width) { text.push({value, x, y, width, align:this.textAlign, font:this.font, ink:this.fillStyle}); },
+    strokeRect(x, y, width, height) { boxes.push({x, y, width, height, ink:this.strokeStyle}); },
   };
   const original = globalThis.document;
   globalThis.document = {createElement:() => ({getContext:() => drawing})};
@@ -649,12 +652,22 @@ test("an A4 statistics-only redo back keeps the name and heading without a writi
     await renderReturnPage({}, session, descriptor);
     assert.deepEqual(text.map(({value}) => value), ["解き直し", "6年1組　17番　長い氏名が右側に入ります", "クラス平均 9.1点", "学年平均 9.5点"]);
     assert.deepEqual(text.slice(2).map(({y}) => y), [17, 21]);
+    assert.equal(text[1].font, text[0].font);
+    assert.equal(boxes.length, 0);
 
     text.length = 0;
     await renderReturnPage({}, session, {...descriptor, redo:{...descriptor.redo, omitted:1}});
     const [heading, instruction, identity] = text;
-    assert.equal(instruction.value, "▢に解き直しをしましょう");
+    assert.equal(instruction.value, "に解き直しをしましょう");
+    assert.equal(instruction.ink, "#222c33");
+    assert.match(instruction.font, /^4\.8px /);
     assert.equal(identity.align, "right");
+    assert.equal(identity.font, heading.font);
+    assert.equal(boxes.length, 1);
+    const [square] = boxes;
+    assert.deepEqual([square.width, square.height, square.ink], [5.5, 5.5, "#c91e32"]);
+    assert.equal(square.y + 2.75, heading.y);
+    assert.ok(square.x > heading.x + heading.width && square.x + square.width < instruction.x);
     assert.equal(identity.x, 200);
     assert.deepEqual([instruction.y, identity.y], [heading.y, heading.y]);
     assert.ok(heading.x + heading.width < instruction.x && instruction.x + instruction.width < identity.x - identity.width);
@@ -768,5 +781,70 @@ test("redo keeps small questions inside the major crop and adds red outlines onl
   }
   assert.deepEqual(cropIds, ["major", "s3"]);
   assert.ok(images.some(([crop, ...bounds]) => crop.id === "major" && bounds.length === 8));
-  assert.deepEqual(outlines.map(outline => outline[0]), ["#c91e32", "#c91e32"]);
+  assert.deepEqual(outlines[0].slice(3), [5.5, 5.5]);
+  assert.deepEqual(outlines.map(outline => outline[0]), ["#c91e32", "#c91e32", "#c91e32"]);
+});
+
+test("printed mark ink fills answer height, with aspect ratio and opacity preserved in narrow fields", async () => {
+  const {renderReturnPage} = await import("../alpha-return.mjs?printed-mark-ink");
+  const assets = {
+    "grade-circle-hand.svg": {width:60, height:100, ink:[10, 20, 40, 60]},
+    "grade-triangle-hand.svg": {width:80, height:80, ink:[8, 20, 48, 40]},
+    "grade-cross-hand.svg": {width:90, height:80, ink:[20, 10, 60, 60]},
+  };
+  const calls = [];
+  const stack = [];
+  const drawing = {
+    globalAlpha:1,
+    save() { stack.push(this.globalAlpha); },
+    restore() { this.globalAlpha = stack.pop(); },
+    beginPath() {}, rect() {}, clip() {}, fillRect() {},
+    drawImage(image, ...bounds) {
+      if (image.asset) calls.push([image.asset, this.globalAlpha, ...bounds.map(value => Math.round(value))]);
+    },
+  };
+  const before = {document:globalThis.document, Image:globalThis.Image};
+  globalThis.Image = class {
+    set src(url) {
+      this.asset = url.split("/").at(-1);
+      const source = assets[this.asset];
+      this.naturalWidth = source.width;
+      this.naturalHeight = source.height;
+      queueMicrotask(() => this.onload());
+    }
+  };
+  globalThis.document = {createElement:() => ({getContext(_type, options) {
+    if (!options.willReadFrequently) return drawing;
+    let image;
+    return {
+      drawImage(input) { image = input; },
+      getImageData(_x, _y, width, height) {
+        const data = new Uint8ClampedArray(width * height * 4);
+        const [left, top, w, h] = assets[image.asset].ink;
+        for (let y = top; y < top + h; y++) {
+          for (let x = left; x < left + w; x++) data[(y * width + x) * 4 + 3] = 255;
+        }
+        return {data};
+      },
+    };
+  }})};
+  try {
+    const regions = [
+      {id:"q1", kind:"answer", page:0, x:.1, y:.1, w:.4, h:.2},
+      {id:"q2", kind:"answer", page:0, x:.55, y:.1, w:.4, h:.2},
+      {id:"q3", kind:"answer", page:0, x:.8, y:.55, w:.1, h:.3},
+    ];
+    const row = {pages:[{}], grades:{q1:{mark:"ok"}, q2:{mark:"partial"}, q3:{mark:"ng"}}};
+    await renderReturnPage({media:{canvas:async () => ({width:100, height:150})}}, {template:{regions}},
+      {kind:"test", widthMm:100, heightMm:150, row, cohort:{}, pages:[0]});
+    assert.deepEqual(calls, [
+      ["grade-circle-hand.svg", .55, 10, 20, 40, 60, 160, 120, 160, 240],
+      ["grade-triangle-hand.svg", .55, 8, 20, 48, 40, 456, 120, 288, 240],
+      ["grade-cross-hand.svg", .55, 20, 10, 60, 60, 640, 800, 80, 80],
+    ]);
+    assert.equal(drawing.globalAlpha, 1);
+  } finally {
+    if (before.document === undefined) delete globalThis.document; else globalThis.document = before.document;
+    if (before.Image === undefined) delete globalThis.Image; else globalThis.Image = before.Image;
+  }
 });
