@@ -662,3 +662,50 @@ test("an A4 statistics-only redo back keeps the name and heading without a writi
     globalThis.document = original;
   }
 });
+
+test("redo prints only the wrong registered small question beneath its common problem", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(420, 297)];
+  const subquestions = [
+    {id: "s1", label: "小問1", x: .10, y: .22, w: .20, h: .10},
+    {id: "s2", label: "小問2", x: .10, y: .34, w: .20, h: .10},
+    {id: "s3", label: "小問3", x: .50, y: .20, w: .22, h: .16},
+  ];
+  const problem = {id: "major", label: "大問1", page: 0, x: .08, y: .1, w: .26, h: .34, subquestions};
+  const regions = subquestions.map((small, index) => ({
+    id: "a"+index, kind: "answer", page: 0, redoProblemId: problem.id, redoSubquestionId: small.id,
+    x: small.x + .01, y: small.y + .05, w: .08, h: .035, points: 2,
+  }));
+  const pupil = makeRow("return", {a0: "ok", a1: "ok", a2: "ng"}, {pages});
+  const active = {template: {pages, regions, redoProblems: [problem]}, cohorts: [{classId: "a", rows: [pupil]}]};
+  const plan = makeReturnPlan(active, {layout: "redo", redoPaper: "A4", redoCorrectRate: true});
+  assert.equal(plan.length, 2);
+  const [major] = plan[1].redo.placements;
+  assert.deepEqual(major.rateLines, ["小問3 0%"]);
+  assert.deepEqual(major.subquestionCrops.map(crop => crop.region.id), ["s3"]);
+  assert.equal(major.subquestionCrops[0].w, subquestions[2].w * 420);
+  assert.equal(major.subquestionCrops[0].answerOutlines.length, 1);
+  assert.equal(major.answerOutlines.length, 0);
+  assert.equal(major.answerCrops.length, 0);
+  assert.ok(major.masks.some(mask => mask.id === "s1"));
+  assert.ok(major.masks.some(mask => mask.id === "s2"));
+  assert.ok(major.subquestionCrops[0].y > major.y + major.h);
+});
+
+test("redo without a registered small prompt keeps only the incorrect answer as a fallback", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(420, 297)];
+  const problem = {id: "major", label: "大問1", page: 0, x: .08, y: .1, w: .30, h: .14,
+    subquestions: [{id: "s1", label: "小問1"}, {id: "s2", label: "小問2"}, {id: "s3", label: "小問3"}]};
+  const regions = problem.subquestions.map((small, index) => ({
+    id: "a"+index, kind: "answer", page: 0, redoProblemId: problem.id, redoSubquestionId: small.id,
+    x: index === 1 ? .5 : .2, y: .15, w: .06, h: .035, points: 2,
+  }));
+  const pupil = makeRow("return", {a0: "ok", a1: "ng", a2: {mark: "partial", points: 1}}, {pages});
+  const active = {template: {pages, regions, redoProblems: [problem]}, cohorts: [{classId: "a", rows: [pupil]}]};
+  const back = makeReturnPlan(active, {layout: "redo"})[1];
+  assert.equal(back.redo.missing, 1);
+  assert.equal(back.redo.placements[0].subquestionCrops.length, 0);
+  assert.deepEqual(back.redo.placements[0].answerCrops.map(crop => crop.region.id), ["a1"]);
+  assert.deepEqual(back.redo.placements[0].masks.map(mask => mask.id), ["a0", "a2"]);
+});

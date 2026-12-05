@@ -96,29 +96,68 @@ function groupedCorrectRate(questions, rows) {
   return assessed ? 100 * correct / assessed : null;
 }
 
-function redoRateLines(item, stats, rows, widthMm) {
-  const slots = new Map();
+function redoSmallQuestions(item, pages, stats, rows) {
+  const registered = (item.problem.subquestions ?? []).map(slot => ({...slot, page: item.problem.page}));
+  const groups = new Map(registered.map(slot => [slot.id, []]));
   for (const question of item.questions) {
     const key = question.redoSubquestionId || question.id;
-    if (!slots.has(key)) slots.set(key, []);
-    slots.get(key).push(question);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(question);
   }
-  const labels = [...slots.entries()].map(([key, questions], index) => {
-    const label = item.problem.subquestions?.find(slot => slot.id === key)?.label || "小問" + (index + 1);
-    const rate = questions.length === 1 ? stats.correctRates[questions[0].id] : groupedCorrectRate(questions, rows);
-    return label + " " + displayStatistic(rate, "%");
+  return [...groups].map(([key, questions], index) => {
+    const slot = registered.find(candidate => candidate.id === key);
+    const rate = !stats || !questions.length ? null : questions.length === 1
+      ? stats.correctRates[questions[0].id] : groupedCorrectRate(questions, rows);
+    return {
+      questions, rate, label: slot?.label || "小問" + (index + 1),
+      region: validPageRect(pages, slot) ? slot : null,
+      hasSmallQuestion: Boolean(slot || questions.some(question => question.redoSubquestionId)),
+    };
   });
+}
+
+function redoRateLines(smallQuestions, widthMm) {
   const lines = [];
   let line = "";
-  for (const label of labels) {
-    const next = line ? line + "　" + label : label;
+  for (const {label, rate} of smallQuestions) {
+    const text = label + " " + displayStatistic(rate, "%");
+    const next = line ? line + "　" + text : text;
     if (line && next.length * 2.6 > widthMm) {
       lines.push(line);
-      line = label;
+      line = text;
     } else line = next;
   }
   if (line) lines.push(line);
   return lines;
+}
+
+function redoItemsForStudent(ranked, row, pages, printRates) {
+  return ranked.flatMap(({problem, smallQuestions}) => {
+    const selected = smallQuestions.filter(({questions}) =>
+      questions.some(question => assessedMark(row, question) === "ng"));
+    if (!selected.length) return [];
+
+    const fallback = selected.filter(small => !small.region);
+    const wrongAnswers = small => small.questions.filter(question => assessedMark(row, question) === "ng"
+      && validPageRect(pages, question));
+    const fallbackAnswers = fallback.flatMap(wrongAnswers);
+    const visibleAnswers = new Set(fallbackAnswers);
+    const childPrompts = smallQuestions.flatMap(small => small.region ? [small.region] : []);
+    const coveredAnswers = smallQuestions.flatMap(small => small.questions.filter(question =>
+      !visibleAnswers.has(question) && validPageRect(pages, question)));
+    const selectedSlots = new Set(selected);
+    const otherPrompts = smallQuestions.flatMap(small => !selectedSlots.has(small) && small.region ? [small.region] : []);
+    const otherAnswers = smallQuestions.flatMap(small => small.questions.filter(question =>
+      assessedMark(row, question) !== "ng" && validPageRect(pages, question)));
+    return [{
+      problem, questions: fallbackAnswers, masks: [...childPrompts, ...coveredAnswers],
+      subquestions: selected.filter(small => small.region).map(small => ({
+        ...small, questions: wrongAnswers(small), masks: [...otherPrompts, ...otherAnswers],
+      })),
+      rateLines: printRates ? redoRateLines(selected, problem.w * pageSize(pages[problem.page]).mmWidth) : [],
+      missing: fallback.filter(small => small.hasSmallQuestion).length,
+    }];
+  });
 }
 
 function redoClassPlan(problems, session, cohort, options) {
@@ -138,11 +177,10 @@ function redoClassPlan(problems, session, cohort, options) {
   if (redoClassAverage) addAverage("クラス平均", classStats);
   if (redoGradeAverage) addAverage("学年平均", gradeStats);
 
-  const ranked = problems.map(item => {
-    const width = item.problem.w * pageSize(session.template.pages[item.problem.page]).mmWidth;
-    return {...item, rate: groupedCorrectRate(item.questions, rows) ?? -1,
-      rateLines: redoCorrectRate ? redoRateLines(item, stats, rows, width) : []};
-  }).sort((left, right) => right.rate - left.rate);
+  const ranked = problems.map(item => ({
+    problem: item.problem, rate: groupedCorrectRate(item.questions, rows) ?? -1,
+    smallQuestions: redoSmallQuestions(item, session.template.pages, stats, rows),
+  })).sort((left, right) => right.rate - left.rate);
   return {ranked, averages};
 }
 
@@ -153,30 +191,44 @@ const redoGap = 5;
 const redoAnswerGap = 2.5;
 const redoTolerance = 1e-7;
 
-function redoProblemGeometry(sourcePages, problem, questions, hasRateLines) {
+function relativeAnswerOutline(region, answer, size) {
+  if (answer.page !== region.page
+    || answer.x < region.x - redoTolerance || answer.y < region.y - redoTolerance
+    || answer.x + answer.w > region.x + region.w + redoTolerance
+    || answer.y + answer.h > region.y + region.h + redoTolerance) return null;
+  return {w: answer.w * size.mmWidth, h: answer.h * size.mmHeight,
+    x: (answer.x - region.x) * size.mmWidth, y: (answer.y - region.y) * size.mmHeight};
+}
+
+function redoProblemGeometry(sourcePages, {problem, questions, subquestions, rateLines}) {
   const size = pageSize(sourcePages[problem.page]);
   const w = problem.w * size.mmWidth;
   const h = problem.h * size.mmHeight;
   const answerOutlines = [];
   const separate = [];
   for (const answer of questions) {
-    if (answer.kind !== "answer" || !validPageRect(sourcePages, answer)) continue;
-    const {mmWidth, mmHeight} = pageSize(sourcePages[answer.page]);
-    const bounds = {w: answer.w * mmWidth, h: answer.h * mmHeight};
-    const contained = answer.page === problem.page
-      && answer.x >= problem.x - redoTolerance && answer.y >= problem.y - redoTolerance
-      && answer.x + answer.w <= problem.x + problem.w + redoTolerance
-      && answer.y + answer.h <= problem.y + problem.h + redoTolerance;
-    if (contained) {
-      answerOutlines.push({...bounds, x: (answer.x - problem.x) * mmWidth, y: (answer.y - problem.y) * mmHeight});
-    } else {
-      separate.push({...bounds, region: answer});
+    const outline = relativeAnswerOutline(problem, answer, size);
+    if (outline) answerOutlines.push(outline);
+    else {
+      const {mmWidth, mmHeight} = pageSize(sourcePages[answer.page]);
+      separate.push({w: answer.w * mmWidth, h: answer.h * mmHeight, region: answer});
     }
   }
 
-  const blockWidth = Math.max(w, hasRateLines ? 46 : 0, ...separate.map(answer => answer.w));
+  let y = h;
+  const subquestionCrops = subquestions.map(({region, questions: answers, label, masks}) => {
+    const subSize = pageSize(sourcePages[region.page]);
+    y += redoAnswerGap + redoLabelHeight;
+    const crop = {region, label, masks, x: 0, y, w: region.w * subSize.mmWidth, h: region.h * subSize.mmHeight,
+      answerOutlines: answers.map(answer => relativeAnswerOutline(region, answer, subSize)).filter(Boolean)};
+    y += crop.h;
+    return crop;
+  });
+
+  const blockWidth = Math.max(w, rateLines.length ? 46 : 0,
+    ...subquestionCrops.map(crop => crop.w), ...separate.map(answer => answer.w));
   let x = 0;
-  let y = h + (separate.length ? redoAnswerGap : 0);
+  if (separate.length) y += redoAnswerGap;
   let rowHeight = 0;
   const answerCrops = separate.map(answer => {
     if (x > 0 && x + answer.w > blockWidth + redoTolerance) {
@@ -190,7 +242,7 @@ function redoProblemGeometry(sourcePages, problem, questions, hasRateLines) {
     return position;
   });
 
-  return {w, h, blockWidth, blockHeight: y + rowHeight, answerOutlines, answerCrops};
+  return {w, h, blockWidth, blockHeight: y + rowHeight, answerOutlines, answerCrops, subquestionCrops};
 }
 
 function redoLayout(widthMm, heightMm, sourcePages, problems) {
@@ -200,9 +252,11 @@ function redoLayout(widthMm, heightMm, sourcePages, problems) {
   let x = redoMargin;
   let y = redoMargin + 16;
   let rowHeight = 0;
-  for (const {problem, questions = [], rateLines = []} of problems) {
-    const {w, h, blockWidth, blockHeight, answerOutlines, answerCrops} =
-      redoProblemGeometry(sourcePages, problem, questions, rateLines.length > 0);
+  let missing = 0;
+  for (const item of problems) {
+    const {problem, rateLines, masks} = item;
+    const {w, h, blockWidth, blockHeight, answerOutlines, answerCrops, subquestionCrops} =
+      redoProblemGeometry(sourcePages, item);
     const labelHeight = redoLabelHeight + redoRateLineHeight * rateLines.length;
     const height = labelHeight + blockHeight;
     if (blockWidth > right - redoMargin + redoTolerance) break;
@@ -216,13 +270,15 @@ function redoLayout(widthMm, heightMm, sourcePages, problems) {
     const promptY = y + labelHeight;
     const positioned = bounds => ({...bounds, x: x + bounds.x, y: promptY + bounds.y});
     placements.push({
-      problem, x, y: promptY, w, h, rateLines, labelWidth: blockWidth,
+      problem, x, y: promptY, w, h, rateLines, masks, labelWidth: blockWidth,
       answerOutlines: answerOutlines.map(positioned), answerCrops: answerCrops.map(positioned),
+      subquestionCrops: subquestionCrops.map(positioned),
     });
+    missing += item.missing;
     x += blockWidth + redoGap;
     rowHeight = Math.max(rowHeight, height);
   }
-  return {placements, omitted: problems.length - placements.length};
+  return {placements, omitted: problems.length - placements.length, missing};
 }
 
 export function makeReturnPlan(session, options = {}) {
@@ -252,7 +308,7 @@ export function makeReturnPlan(session, options = {}) {
         rankedByClass.set(cohort, redoClassPlan(redoProblems, session, cohort, options));
       }
       const {ranked, averages} = rankedByClass.get(cohort);
-      const items = ranked.filter(({questions}) => questions.some(question => assessedMark(row, question) === "ng"));
+      const items = redoItemsForStudent(ranked, row, sourcePages, options.redoCorrectRate);
       const {widthMm, heightMm} = plan[0];
       plan.push({
         ...student, kind: items.length || averages.length ? "redo" : "blank", pages: [], side: 2, widthMm, heightMm,
@@ -801,14 +857,30 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
   const maxEdge = Math.max(canvas.width, canvas.height);
   drawing.save();
 
-  async function drawOriginalCrop(region, {x, y, w, h}) {
-    const crop = await ctx.media.crop(template.pages[region.page], region, {maxEdge});
+  async function drawOriginalCrop(region, {x, y, w, h, masks = []}) {
+    const page = template.pages[region.page];
+    const crop = await ctx.media.crop(page, region, {maxEdge});
     try {
       drawing.drawImage(crop, x, y, w, h);
     } finally {
       crop.width = 1;
       crop.height = 1;
     }
+    if (!masks.length) return;
+    const {mmWidth, mmHeight} = pageSize(page);
+    drawing.save();
+    drawing.fillStyle = "#fff";
+    for (const mask of masks) {
+      if (mask.page !== region.page) continue;
+      const left = Math.max(region.x, mask.x);
+      const top = Math.max(region.y, mask.y);
+      const right = Math.min(region.x + region.w, mask.x + mask.w);
+      const bottom = Math.min(region.y + region.h, mask.y + mask.h);
+      if (right <= left || bottom <= top) continue;
+      drawing.fillRect(x + (left - region.x) * mmWidth, y + (top - region.y) * mmHeight,
+        (right - left) * mmWidth, (bottom - top) * mmHeight);
+    }
+    drawing.restore();
   }
 
   try {
@@ -834,7 +906,8 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
       drawing.fillText(line, redoMargin, 17 + index * 4, contentWidth));
 
     for (const placement of redo.placements) {
-      const {problem, x, y, w, labelWidth = w, rateLines = [], answerOutlines = [], answerCrops = []} = placement;
+      const {problem, x, y, w, labelWidth = w, rateLines = [], answerOutlines = [], answerCrops = [],
+        subquestionCrops = []} = placement;
       const labelY = y - redoLabelHeight - redoRateLineHeight * rateLines.length;
       drawing.font = "600 3.35px " + printFont;
       drawing.fillText(problem.label || "問題", x, labelY, labelWidth);
@@ -844,6 +917,14 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
 
       await drawOriginalCrop(problem, placement);
       for (const outline of answerOutlines) drawing.strokeRect(outline.x, outline.y, outline.w, outline.h);
+      for (const small of subquestionCrops) {
+        drawing.font = "600 3.1px " + printFont;
+        drawing.fillText(small.label, small.x, small.y - redoLabelHeight, small.w);
+        await drawOriginalCrop(small.region, small);
+        for (const outline of small.answerOutlines) {
+          drawing.strokeRect(small.x + outline.x, small.y + outline.y, outline.w, outline.h);
+        }
+      }
       for (const answer of answerCrops) {
         await drawOriginalCrop(answer.region, answer);
         drawing.strokeRect(answer.x, answer.y, answer.w, answer.h);
@@ -853,6 +934,7 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
     drawing.restore();
   }
   if (redo.omitted) warnings.push("解き直しの裏面に収まりきらない問題が " + redo.omitted + " 問あります。");
+  if (redo.missing) warnings.push("小問の問題範囲が未登録の設問が " + redo.missing + " 問あります。登録済みの範囲で解き直しを作成しました。");
 }
 
 export async function renderReturnPage(ctx, session, descriptor, options = {}) {

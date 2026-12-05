@@ -212,7 +212,7 @@ const fieldInput = (context, label) => context.root.find((node) =>
   node.tag === 'label' && node.textContent.startsWith(label))?.find((node) => node.tag === 'input');
 async function openQuestionRegistration(context) {
   const panel = control(context, 'button', '問題登録');
-  if (panel && panel.attrs['aria-expanded'] !== 'true') await panel.fire('click');
+  if (panel && panel.attrs['aria-selected'] !== 'true') await panel.fire('click');
 }
 const fileInput = (context) => context.root.find((node) => node.tag === 'input' && node.attrs.type === 'file');
 const exactField = (context, label) => context.root.find((node) =>
@@ -1296,4 +1296,86 @@ test('moving an existing all-page total box displays and keeps its original scop
     await control(context, 'button', '原本を保存').fire('click');
     assert.deepEqual(context.state.templates[0].regions, [{ ...total, x: .2, y: .25, w: .25, h: .25 }]);
   }
+});
+
+test('keeps registration tabs adjacent and one panel visible when activating or navigating them', async () => {
+  const context = viewContext({ templates: [] });
+  renderTemplate(context, null);
+  const tabs = () => context.root.find((node) => node.attrs.role === 'tablist');
+  const tab = (name) => control(context, 'button', name);
+  const panel = (name) => context.root.find((node) => node.attrs['data-alpha-registration-panel'] === name);
+  assert.deepEqual(tabs().children.map((node) => node.textContent), ['基本登録', '問題登録']);
+  assert.equal(tab('基本登録').attrs['aria-selected'], 'true');
+  assert.equal(panel('basic').attrs.hidden, false);
+  assert.equal(panel('questions').attrs.hidden, true);
+  await tab('基本登録').fire('click');
+  assert.equal(panel('basic').attrs.hidden, false);
+
+  await tab('基本登録').fire('keydown', { key: 'ArrowRight' });
+  assert.equal(tab('問題登録').attrs['aria-selected'], 'true');
+  assert.equal(tab('基本登録').attrs.tabindex, -1);
+  assert.equal(panel('basic').attrs.hidden, true);
+  assert.equal(panel('questions').attrs.hidden, false);
+  await tab('問題登録').fire('keydown', { key: 'Home' });
+  assert.equal(tab('基本登録').attrs['aria-selected'], 'true');
+});
+
+test('restores each tab’s selected region, original page and zoom with unsaved score settings intact', async () => {
+  const test = { id: 'test', name: '両面テスト', subject: '', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }],
+    regions: [], redoProblems: [{ id: 'front', page: 0, label: '表の大問1',
+      subquestions: [{ id: 'front-1', label: '小問1' }] }] };
+  const context = viewContext({ templates: [test] });
+  const find = (attribute, value) => context.root.find((node) =>
+    value === undefined ? Object.hasOwn(node.attrs, attribute) : node.attrs[attribute] === value);
+  const scope = () => context.root.find((node) =>
+    node.tag === 'label' && node.children[0]?.textContent === '集計するページ')?.find((node) => node.tag === 'select');
+  renderTemplate(context, 'test');
+  await find('data-alpha-placement-page', '1').fire('click');
+  await find('data-alpha-basic-target', 'total').fire('click');
+  await control(context, 'button', '位置を入力して登録').fire('click');
+  scope().value = '';
+  await scope().fire('change');
+
+  await control(context, 'button', '問題登録').fire('click');
+  assert.ok(control(context, 'h2', '原本 2 / 2 ページ'));
+  assert.equal(find('data-alpha-redo-registration-note').textContent,
+    '※解き直し課題には、大問と小問の問題が掲載されます。小問を登録する際には必要に応じて解答欄を含めて登録してください');
+  await find('data-alpha-redo-target', 'answer').fire('click');
+  const zoom = find('data-alpha-preview-zoom');
+  zoom.value = '150';
+  await zoom.fire('input');
+  const viewport = () => context.root.find((node) => node.attrs.class === 'alpha-import-zoom-viewport');
+  viewport().scrollLeft = 24;
+  viewport().scrollTop = 41;
+
+  await control(context, 'button', '基本登録').fire('click');
+  assert.ok(control(context, 'h2', '原本 2 / 2 ページ'));
+  assert.equal(find('data-alpha-basic-target', 'total').attrs['aria-pressed'], 'true');
+  assert.equal(scope().value, '');
+
+  await control(context, 'button', '問題登録').fire('click');
+  assert.ok(control(context, 'h2', '原本 1 / 2 ページ'));
+  assert.equal(find('data-alpha-redo-target', 'answer').attrs['aria-pressed'], 'true');
+  assert.equal(find('data-alpha-preview-zoom-value').textContent, '150%');
+  assert.equal(viewport().scrollLeft, 24);
+  assert.equal(viewport().scrollTop, 41);
+});
+
+test('keeps unsubmitted question-count values when switching registration tabs', async () => {
+  const test = { id: 'test', name: '両面テスト', subject: '', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }], regions: [] };
+  const context = viewContext({ templates: [test] });
+  renderTemplate(context, 'test');
+  await control(context, 'button', '問題登録').fire('click');
+  await control(context, 'button', '大問数を設定').fire('click');
+  const back = fieldInput(context, '裏の大問数');
+  back.valueAsNumber = 2;
+  await back.fire('input');
+  await control(context, 'button', '基本登録').fire('click');
+  await control(context, 'button', '問題登録').fire('click');
+  assert.equal(fieldInput(context, '裏の大問数').value, 2);
+  await control(context, 'button', '大問数を反映').fire('click');
+  await control(context, 'button', '原本を保存').fire('click');
+  assert.deepEqual(context.state.templates[0].redoProblems.map(({ page }) => page), [1, 1]);
 });

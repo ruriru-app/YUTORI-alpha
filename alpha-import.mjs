@@ -954,7 +954,9 @@ function redoRegistrationGrid(ctx, draft, active, { selectTarget, refreshCriteri
 
 function redoRegistrationPanel(ctx, draft, active, pendingCounts, pendingSubcounts, changes) {
   const panel = ctx.el('section', { class: 'panel stack alpha-redo-registration' },
-    ctx.el('h2', {}, '大問・小問の登録'));
+    ctx.el('h2', {}, '大問・小問の登録'),
+    ctx.el('p', { class: 'muted alpha-redo-registration-note', 'data-alpha-redo-registration-note': '' },
+      '※解き直し課題には、大問と小問の問題が掲載されます。小問を登録する際には必要に応じて解答欄を含めて登録してください'));
   const problems = redoProblems(draft);
   if (draft.regions.some(({ kind }) => kind === 'answer') || problems.some((problem) => redoSubquestions(problem).length)) {
     const points = input(ctx, '一括配点', changes.bulkPoints, (control) => changes.setBulkPoints(control.value),
@@ -1070,6 +1072,7 @@ export function renderTemplate(ctx, id) {
   let pageIndex = 0;
   let selectedId = '';
   let registrationSection = 'basic';
+  const registrationMemory = new Map();
   let basicTarget = null;
   let pageAdjustmentsOpen = false;
   let criterionSettingsOpen = false;
@@ -1087,6 +1090,23 @@ export function renderTemplate(ctx, id) {
   const blockOffsets = new Map();
   const view = mount(ctx);
   const subcounts = () => redoProblems(draft).map((problem) => problem.subquestions?.length ?? 1);
+
+  function switchRegistrationSection(section) {
+    if (section === registrationSection) return;
+    registrationMemory.set(registrationSection, { page: draft.pages[pageIndex], selectedId, basicTarget, activeTarget });
+    const remembered = registrationMemory.get(section);
+    const previousPage = draft.pages.indexOf(remembered?.page);
+    const saved = previousPage >= 0 ? remembered : null;
+    if (saved) pageIndex = previousPage;
+
+    registrationSection = section;
+    selectedId = saved?.selectedId && draft.regions.some((region) => region.id === saved.selectedId) ? saved.selectedId : '';
+    basicTarget = saved?.basicTarget ?? null;
+    const target = saved?.activeTarget;
+    activeTarget = target && redoProblems(draft).includes(target.problem)
+      && (!target.subquestion || redoSubquestions(target.problem).includes(target.subquestion)) ? target : null;
+    paint();
+  }
 
   function applyRedoCounts() {
     if (!pendingCounts.every(validRedoCount)) {
@@ -1390,6 +1410,9 @@ export function renderTemplate(ctx, id) {
       setPageAdjustmentsOpen(open) { pageAdjustmentsOpen = open; },
       setPage(index, changedStructure = false) {
         pageIndex = index;
+        for (const [key, state] of registrationMemory) {
+          if (state.page !== draft.pages[pageIndex]) registrationMemory.delete(key);
+        }
         activeTarget = null;
         basicTarget = null;
         selectedId = '';
@@ -1411,32 +1434,43 @@ export function renderTemplate(ctx, id) {
     const pagePanel = draft.pages.length ? makePagePanel() : null;
     refreshBasicChoices = () => pagePanel?.refreshBasicTargets(basicTarget);
 
-    function accordion(key, label, ...contents) {
-      const expanded = registrationSection === key;
-      const triggerId = 'alpha-registration-' + key;
-      const panelId = triggerId + '-panel';
-      return ctx.el('section', { class: 'panel alpha-registration-section' },
-        ctx.el('h2', {}, ctx.el('button', {
-          type: 'button', id: triggerId, class: 'alpha-registration-trigger',
-          'aria-expanded': String(expanded), 'aria-controls': panelId, 'data-alpha-registration-section': key,
-          onclick: () => {
-            registrationSection = expanded ? null : key;
-            basicTarget = null;
-            activeTarget = null;
-            selectedId = '';
-            paint();
-            registrationHost.querySelector?.('#' + triggerId)?.focus({ preventScroll: true });
-          },
-        }, label)),
-        ctx.el('div', { id: panelId, class: 'stack alpha-registration-body', role: 'region',
-          'aria-labelledby': triggerId, 'data-alpha-registration-panel': key, hidden: !expanded }, ...contents));
+    function activateTab(key) {
+      switchRegistrationSection(key);
+      registrationHost.querySelector?.('#alpha-registration-' + key)?.focus({ preventScroll: true });
     }
+
+    function registrationTab(key, label) {
+      const selected = registrationSection === key;
+      return ctx.el('button', {
+        type: 'button', role: 'tab', id: 'alpha-registration-' + key, class: 'alpha-registration-trigger',
+        tabindex: selected ? 0 : -1, 'aria-selected': String(selected), 'aria-controls': 'alpha-registration-' + key + '-panel',
+        'data-alpha-registration-section': key, onclick: () => activateTab(key),
+        onkeydown(event) {
+          if (event.key === 'Home') activateTab('basic');
+          else if (event.key === 'End') activateTab('questions');
+          else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') activateTab(key === 'basic' ? 'questions' : 'basic');
+          else return;
+          event.preventDefault();
+        },
+      }, label);
+    }
+
+    function registrationPanel(key, ...contents) {
+      return ctx.el('div', {
+        id: 'alpha-registration-' + key + '-panel', class: 'stack alpha-registration-body', role: 'tabpanel',
+        'aria-labelledby': 'alpha-registration-' + key, 'data-alpha-registration-panel': key, hidden: registrationSection !== key,
+      }, ...contents);
+    }
+
     if (pagePanel?.sourceControls) originalPanel.append(pagePanel.sourceControls);
-    const basic = accordion('basic', '基本登録', metadata, originalPanel, pagePanel?.basicControls, criteria);
     const pageChoice = ctx.el('div', {}, pagePanel?.questionPageControl);
     const pageFields = ctx.el('div', {}, pagePanel?.questionControls);
-    const questions = accordion('questions', '問題登録', pagePanel?.questionPageControl && pageChoice, registration,
-      pagePanel?.questionControls && pageFields, teacherPanel);
+    const registrationTabs = ctx.el('section', { class: 'panel alpha-registration-section' },
+      ctx.el('div', { class: 'alpha-registration-tabs', role: 'tablist', 'aria-label': '原本の登録項目' },
+        registrationTab('basic', '基本登録'), registrationTab('questions', '問題登録')),
+      registrationPanel('basic', metadata, originalPanel, pagePanel?.basicControls, criteria),
+      registrationPanel('questions', pagePanel?.questionPageControl && pageChoice, registration,
+        pagePanel?.questionControls && pageFields, teacherPanel));
     const preview = ctx.el('div', { class: 'alpha-import-preview-host' }, pagePanel?.content ?? ctx.el('section', { class: 'panel' },
       ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。')));
 
@@ -1454,10 +1488,10 @@ export function renderTemplate(ctx, id) {
       restorePreviewOffset(next);
     }
     if (ctx.sidebar) {
-      ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation), basic, questions);
+      ctx.sidebar.replaceChildren(ctx.el('section', { class: 'panel' }, navigation), registrationTabs);
       view.replaceChildren(title, preview);
     } else {
-      view.replaceChildren(title, navigation, basic, questions, preview);
+      view.replaceChildren(title, navigation, registrationTabs, preview);
     }
     restorePreviewOffset(pagePanel);
     for (const block of problemBlocks()) {
