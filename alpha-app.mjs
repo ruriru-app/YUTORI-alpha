@@ -1,5 +1,4 @@
 import './alpha-version.js';
-import {checkForAppUpdate} from './alpha-update.mjs';
 import * as media from './alpha-media.mjs';
 import {openStore,createBackup,restoreBackup,createTemplateShare,readTemplateShare} from './alpha-store.mjs';
 import {groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
@@ -684,31 +683,8 @@ function go(view,args={}) {
   window.scrollTo(0,0);
 }
 
-function setupAppHeader() {
-  const titlebarMode=()=>document.documentElement.classList.toggle(
-    'pwa-window-overlay', Boolean(navigator.windowControlsOverlay?.visible));
-  navigator.windowControlsOverlay?.addEventListener('geometrychange',titlebarMode);
-  titlebarMode();
-  document.documentElement.classList.toggle('pwa-standalone',navigator.standalone===true);
-  const version=document.querySelector('[data-app-version]');
-  if (version) version.textContent=globalThis.YUTORI_ALPHA_VERSION;
-  const refresh=document.querySelector('[data-action="refresh-app"]');
-  refresh?.addEventListener('click',async()=>{
-    refresh.disabled=true;
-    try {
-      const registration=await navigator.serviceWorker?.getRegistration();
-      if (registration) await checkForAppUpdate(registration);
-      while (pendingRecordChange) await pendingRecordChange;
-      location.reload();
-    } catch(error) {
-      refresh.disabled=false;
-      message('更新を確認できませんでした。通信を確認して、もう一度お試しください。',true);
-    }
-  });
-}
-
 globalThis.yutoriAlphaReady=(async()=>{
-  setupAppHeader();
+  document.title = 'YUTORIα ' + globalThis.YUTORI_ALPHA_VERSION;
   if (location.protocol==='file:') {
     workspace.replaceChildren(empty('YUTORIαを開く','フォルダ内の「YUTORI-alpha.cmd」からアプリを起動してください。'));
     return;

@@ -434,8 +434,7 @@ export function renderGrade(ctx, sessionId, classId) {
   root.replaceChildren(screen);
   if (tools) attachPaletteDrag(tools.palette, tools.handle);
   const browser = screen.ownerDocument?.defaultView;
-  const pageHeader = screen.ownerDocument?.querySelector(".app-header")
-    ?? screen.ownerDocument?.querySelector(".topbar");
+  const pageHeader = screen.ownerDocument?.querySelector(".topbar");
   const measureSticky = () => {
     screen.style.setProperty("--grade-page-header", (pageHeader?.getBoundingClientRect().height ?? 0) + "px");
     screen.style.setProperty("--grade-sticky-height", sticky.getBoundingClientRect().height + "px");

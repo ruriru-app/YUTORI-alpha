@@ -3,7 +3,7 @@ importScripts('./alpha-version.js');
 const CACHE_NAME = 'yutori-alpha-' + globalThis.YUTORI_ALPHA_VERSION;
 const PREFIX = 'yutori-alpha-';
 const files = [
-  './','./index.html','./alpha-version.js','./alpha-update.mjs','./alpha.css','./alpha-import.css','./alpha-return.css','./alpha-app.mjs','./alpha-media.mjs',
+  './','./index.html','./alpha-version.js','./alpha.css','./alpha-import.css','./alpha-return.css','./alpha-app.mjs','./alpha-media.mjs',
   './alpha-store.mjs','./alpha-roster.mjs','./alpha-csv.mjs','./alpha-grading.mjs','./alpha-annotations.mjs','./alpha-palette-settings.mjs','./alpha-stamp-settings.mjs','./alpha-score-settings.mjs','./alpha-criteria-sync.mjs','./alpha-import.mjs','./alpha-return.mjs','./manifest.webmanifest',
   './assets/pdfjs/pdf.min.js','./assets/pdfjs/pdf.worker.min.js','./assets/yutori-app-icon.svg','./assets/settings.svg','./assets/backup.svg',
   './assets/yutori-alpha-logo.svg','./assets/yutori-alpha-symbol.svg',

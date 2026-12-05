@@ -13,7 +13,6 @@
   --red:#9c382f;
   --radius:15px;
   --shadow:0 6px 24px rgba(38,75,112,.075);
-  --app-title-area:0px;
   font-family:"BIZ UDPGothic","Yu Gothic UI","Hiragino Kaku Gothic ProN",Meiryo,sans-serif;
   background:var(--background);
   color:var(--ink);
@@ -48,40 +47,8 @@ h3 {font-size:1rem}
 p {line-height:1.65}
 a {color:#285580;text-decoration-thickness:1px;text-underline-offset:3px}
 img,canvas {max-width:100%}
-.app-header {
-  position:sticky;top:0;z-index:10;background:var(--paper);
-}
-.pwa-titlebar {
-  display:none;align-items:center;gap:.5rem;min-width:0;
-  height:var(--app-title-area);padding-inline:.65rem;
-  border-bottom:1px solid var(--line);background:var(--paper);font-size:.82rem;
-  white-space:nowrap;
-}
-.pwa-refresh {
-  flex:none;min-height:1.55rem;padding:.15rem .45rem;
-  font-size:.78rem;border-radius:5px;outline-offset:1px;
-  -webkit-app-region:no-drag;app-region:no-drag;
-}
-.pwa-app-name {
-  overflow:hidden;text-overflow:ellipsis;font-weight:700;
-}
-.pwa-app-version {
-  flex:none;color:var(--muted);font-variant-numeric:tabular-nums;
-}
-@media (display-mode:standalone), (display-mode:window-controls-overlay) {
-  :root {--app-title-area:2rem}
-  .pwa-titlebar {display:flex}
-}
-.pwa-standalone {--app-title-area:2rem}
-.pwa-standalone .pwa-titlebar {display:flex}
-.pwa-window-overlay {--app-title-area:env(titlebar-area-height, 2rem)}
-.pwa-window-overlay .app-header {padding-top:var(--app-title-area)}
-.pwa-window-overlay .pwa-titlebar {
-  display:flex;position:absolute;top:env(titlebar-area-y, 0px);left:env(titlebar-area-x, 0px);
-  width:env(titlebar-area-width, 100%);border:0;overflow:hidden;
-  -webkit-app-region:drag;app-region:drag;
-}
 .topbar {
+  position:sticky;top:0;z-index:10;
   min-height:72px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:1rem;
   background:var(--paper);border-bottom:1px solid var(--line);padding:.6rem clamp(.75rem,3vw,2.4rem);
 }
@@ -465,12 +432,12 @@ button.grade-paper-text-move:active {cursor:grabbing}
 }
 .workspace-sidebar,.workspace-main {
   min-width:0;border:1px solid var(--line);border-radius:var(--radius);
-  min-height:calc(100dvh - 6.5rem - var(--app-title-area));
+  min-height:calc(100dvh - 6.5rem);
 }
 .workspace-sidebar {
   display:grid;grid-template-rows:auto minmax(0,1fr);background:var(--paper);
-  position:sticky;top:calc(5.15rem + var(--app-title-area));
-  max-height:calc(100dvh - 6.5rem - var(--app-title-area));overflow:hidden;
+  position:sticky;top:5.15rem;
+  max-height:calc(100dvh - 6.5rem);overflow:hidden;
 }
 .workspace-sidebar-heading {
   display:flex;align-items:center;justify-content:space-between;gap:.55rem;

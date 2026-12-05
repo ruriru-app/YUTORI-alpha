@@ -137,12 +137,15 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     const setSelect=(text,value)=>evaluate('(()=>{const select=Array.from(document.querySelectorAll("label")).find(el=>el.innerText.includes('+JSON.stringify(text)
       +')).querySelector("select");select.value='+JSON.stringify(value)+';select.dispatchEvent(new Event("change",{bubbles:true}));})()');
     await waitText('漢字まとめ');
-    assert.equal(await evaluate('document.title'),'YUTORIα');
+    assert.match(await evaluate('document.title'), /^YUTORIα v\d+\.\d+\.\d+$/);
+    assert.equal(await evaluate("document.querySelector('.pwa-titlebar')"), null);
     const branding=await evaluate("({logo:document.querySelector('.brand img')?.getAttribute('src'),symbol:document.querySelector('link[rel=icon]')?.getAttribute('href')})");
     assert.deepEqual(branding,{logo:'assets/yutori-alpha-logo.svg',symbol:'assets/yutori-alpha-symbol.svg'});
     await until(()=>evaluate("document.querySelector('.brand img').naturalWidth > 0"),'YUTORIα logo');
-    const iconSources=await evaluate("fetch('manifest.webmanifest').then(response=>response.json()).then(manifest=>manifest.icons.map(icon=>icon.src))");
-    assert.deepEqual(iconSources.toSorted(),[
+    const manifest=await evaluate("fetch('manifest.webmanifest').then(response=>response.json())");
+    assert.equal(manifest.display,'minimal-ui');
+    assert.equal(manifest.display_override,undefined);
+    assert.deepEqual(manifest.icons.map(icon=>icon.src).toSorted(),[
       'assets/yutori-alpha-symbol-192.png',
       'assets/yutori-alpha-symbol-512.png',
       'assets/yutori-alpha-symbol.svg',
