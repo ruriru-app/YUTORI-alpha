@@ -229,7 +229,43 @@ test("answer annotations keep endpoints on the paper and draw real diagonal wave
   assert.equal(stack.length, 0);
 });
 
-test("multiline Japanese boxed comments wrap and stay visible at the lower right with three font sizes", async () => {
+test("a wave stays visible with shorter and shallower ripples", async () => {
+  const {drawAnswerAnnotation} = await import("../alpha-annotations.mjs");
+  const {drawing, calls} = annotationCanvas();
+  const result = drawAnswerAnnotation(drawing, {kind: "line", x: .15, y: .5, x2: .75, y2: .5, style: "wave", thickness: "thin"},
+    {width: 1000, height: 1200});
+  const path = calls.filter(([method]) => method === "lineTo");
+  const ripples = path.filter(([, , y], index) => y > path[index - 1]?.[2] && y > path[index + 1]?.[2]);
+  const amplitude = Math.max(...path.map(([, , y]) => Math.abs(y - 600)));
+  assert.ok(ripples.length > 40, "each ripple spans less than 15 drawing pixels");
+  assert.ok(amplitude > 1.5 && amplitude < 3, "the wave remains visible without the old deep peaks");
+  assert.deepEqual(path.at(-1), ["lineTo", 750, 600]);
+  assert.equal(result, undefined);
+});
+
+test("a double underline separates two perpendicular offsets at any angle", async () => {
+  const {drawAnswerAnnotation} = await import("../alpha-annotations.mjs");
+  const {drawing, calls} = annotationCanvas();
+  const result = drawAnswerAnnotation(drawing, {kind: "line", x: .1, y: .2, x2: .4, y2: .4, style: "double", thickness: "thick"},
+    {width: 1000, height: 1200});
+  const starts = calls.filter(([method]) => method === "moveTo");
+  const ends = calls.filter(([method]) => method === "lineTo");
+  const [, strokeWidth, dash] = calls.find(([method]) => method === "stroke");
+  assert.equal(starts.length, 2);
+  assert.equal(ends.length, 2);
+  assert.deepEqual(dash, []);
+  const [[, ax, ay], [, bx, by]] = starts;
+  assert.ok(Math.hypot(ax - bx, ay - by) > strokeWidth);
+  assert.ok(Math.abs((ax - bx) * 300 + (ay - by) * 240) < 1e-8);
+  assert.deepEqual([(ax + bx) / 2, (ay + by) / 2], [100, 240]);
+  ends.forEach(([, x, y], index) => {
+    assert.ok(Math.abs(x - starts[index][1] - 300) < 1e-8);
+    assert.ok(Math.abs(y - starts[index][2] - 240) < 1e-8);
+  });
+  assert.equal(result, undefined);
+});
+
+test("multiline Japanese comments return their rendered bounds and display without boxes", async () => {
   const {drawAnswerAnnotation} = await import("../alpha-annotations.mjs");
   const {drawing, calls} = annotationCanvas();
   const bounds = {x: 50, y: 30, width: 200, height: 280};
@@ -241,15 +277,18 @@ test("multiline Japanese boxed comments wrap and stay visible at the lower right
   drawAnswerAnnotation(drawing, {...note, size: "small", box: true}, bounds);
   const smallSize = Number.parseFloat(calls.find(([method]) => method === "text")[4].match(/[\d.]+(?=px)/u)[0]);
   calls.length = 0;
-  drawAnswerAnnotation(drawing, {...note, size: "large", box: true}, bounds);
+  const visible = drawAnswerAnnotation(drawing, {...note, size: "large", box: true}, bounds);
   const sentenceLines = calls.filter(([method]) => method === "text");
   const largeSize = Number.parseFloat(sentenceLines[0][4].match(/[\d.]+(?=px)/u)[0]);
   assert.ok(smallSize < mediumSize && mediumSize < largeSize);
   assert.ok(sentenceLines.length > 2);
   assert.equal(sentenceLines.map(([, text]) => text).join(""), note.text.replace("\n", ""));
-  const [, x, y, width, height] = calls.find(([method]) => method === "strokeRect");
+  const {x, y, width, height} = visible;
   assert.ok(x > bounds.x && y > bounds.y && x + width < bounds.x + bounds.width && y + height < bounds.y + bounds.height);
-  assert.ok(sentenceLines.every(([, text, right, top]) => right < x + width && right - [...text].length * largeSize > x && top >= y));
+  assert.ok(sentenceLines.every(([, text, right, top]) => right <= x + width && right - [...text].length * largeSize >= x && top >= y));
+  assert.equal(calls.some(([method]) => method === "strokeRect" || method === "fillRect"), false);
+  assert.equal(drawAnswerAnnotation(drawing, {...note, text: "   "}, bounds), undefined);
+  assert.equal(drawAnswerAnnotation(drawing, {...note, x: NaN}, bounds), undefined);
   assert.equal(drawing.font, "12px sans-serif");
 });
 
@@ -272,7 +311,8 @@ test("return compositor uses the same annotation styles on an offset answer pape
     const [dashed, legacy] = calls.filter(([method]) => method === "stroke");
     assert.equal(dashed[2].length, 2);
     assert.deepEqual(legacy, ["stroke", 0.35 * 8, [], "#cc1028"]);
-    assert.equal(calls.filter(([method]) => method === "strokeRect").length, 1);
+    assert.equal(calls.filter(([method]) => method === "strokeRect").length, 0);
+    assert.ok(calls.some(([, text]) => text === "見直し"));
     assert.match(calls.find(([, text]) => text === "以前の注釈")[4], /\b20\.8px\b/u);
     const [, left, top, width, height] = calls.find(([method]) => method === "rect");
     const [, x, y] = calls.find(([method]) => method === "moveTo");

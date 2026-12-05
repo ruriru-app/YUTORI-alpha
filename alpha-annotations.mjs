@@ -17,8 +17,8 @@ function waveTo(drawing, x, y, x2, y2, scale) {
   const length = Math.hypot(dx, dy);
   if (!Number.isFinite(length) || length === 0) return;
 
-  const count = clamp(Math.round(length / (scale * 0.022)), 1, 128) * 8;
-  const amplitude = Math.min(scale * 0.0033, length / 4);
+  const count = clamp(Math.round(length / (scale * 0.0135)), 1, 128) * 8;
+  const amplitude = Math.min(scale * 0.0021, length / 4);
   for (let step = 1; step < count; step++) {
     const fraction = step / count;
     const offset = Math.sin(step * Math.PI / 4) * amplitude;
@@ -41,9 +41,22 @@ function drawLine(drawing, note, bounds, scale, legacyDensity) {
   drawing.lineJoin = "round";
   drawing.setLineDash(note.style === "dashed" ? [scale * 0.012, scale * 0.008] : []);
   drawing.beginPath();
-  drawing.moveTo(x, y);
-  if (note.style === "wave") waveTo(drawing, x, y, x2, y2, scale);
-  drawing.lineTo(x2, y2);
+  const dx = x2 - x;
+  const dy = y2 - y;
+  const length = Math.hypot(dx, dy);
+  if (note.style === "double" && Number.isFinite(length) && length > 0) {
+    const offset = Math.max(scale * 0.0026, drawing.lineWidth * 0.9) / length;
+    const ox = -dy * offset;
+    const oy = dx * offset;
+    drawing.moveTo(x + ox, y + oy);
+    drawing.lineTo(x2 + ox, y2 + oy);
+    drawing.moveTo(x - ox, y - oy);
+    drawing.lineTo(x2 - ox, y2 - oy);
+  } else {
+    drawing.moveTo(x, y);
+    if (note.style === "wave") waveTo(drawing, x, y, x2, y2, scale);
+    drawing.lineTo(x2, y2);
+  }
   drawing.stroke();
 }
 
@@ -81,37 +94,26 @@ function drawComment(drawing, note, bounds, scale, legacyDensity) {
   const size = Object.hasOwn(textSizes, note.size) ? textSizes[note.size] : textSizes.medium;
   const legacy = !Object.hasOwn(note, "size") && !Object.hasOwn(note, "box");
   const fontSize = legacy && legacyDensity > 0 ? Math.min(scale * 0.03, 2.6 * legacyDensity) : scale * size;
-  const boxed = note.box === true;
   const margin = fontSize * 0.2;
-  const padding = boxed ? fontSize * 0.35 : 0;
   const lineHeight = fontSize * 1.24;
   const anchor = noteTextAnchor({w: width}, note);
   const right = anchor.align === "right";
   const anchorX = clamp(noteX, x + margin, x + width - margin);
   const available = right ? anchorX - x - margin : x + width - margin - anchorX;
-  const maxTextWidth = Math.min(available - 2 * padding, legacy ? width : width * 0.64);
+  const maxTextWidth = Math.min(available, legacy ? width : width * 0.64);
   if (maxTextWidth <= 0) return;
 
   drawing.font = `600 ${fontSize}px ${textFont}`;
-  const maxLines = Math.max(1, Math.floor((height - 2 * margin - 2 * padding) / lineHeight));
+  const maxLines = Math.max(1, Math.floor((height - 2 * margin) / lineHeight));
   const lines = wrapComment(drawing, text, maxTextWidth, maxLines);
-  const blockWidth = Math.max(...lines.map((line) => drawing.measureText(line).width)) + padding * 2;
-  const blockHeight = lines.length * lineHeight + padding * 2;
+  const blockWidth = Math.max(...lines.map((line) => drawing.measureText(line).width));
+  const blockHeight = lines.length * lineHeight;
   const top = clamp(anchor.bottom ? noteY - blockHeight : noteY, y + margin, y + height - margin - blockHeight);
-  if (boxed) {
-    const left = right ? anchorX - blockWidth : anchorX;
-    drawing.fillStyle = "rgba(255, 255, 255, 0.94)";
-    drawing.strokeStyle = textInk;
-    drawing.lineWidth = scale * lineWeights.thin;
-    drawing.setLineDash([]);
-    drawing.fillRect(left, top, blockWidth, blockHeight);
-    drawing.strokeRect(left, top, blockWidth, blockHeight);
-  }
   drawing.fillStyle = textInk;
   drawing.textBaseline = "top";
   drawing.textAlign = anchor.align;
-  const leftOrRight = right ? anchorX - padding : anchorX + padding;
-  lines.forEach((line, index) => drawing.fillText(line, leftOrRight, top + padding + index * lineHeight));
+  lines.forEach((line, index) => drawing.fillText(line, anchorX, top + index * lineHeight));
+  return {x: right ? anchorX - blockWidth : anchorX, y: top, width: blockWidth, height: blockHeight};
 }
 
 export function drawAnswerAnnotation(drawing, note, {x = 0, y = 0, width, height, legacyDensity}) {
@@ -125,8 +127,8 @@ export function drawAnswerAnnotation(drawing, note, {x = 0, y = 0, width, height
     drawing.rect(x, y, width, height);
     drawing.clip();
     const bounds = {x, y, width, height};
-    if (note.kind === "line") drawLine(drawing, note, bounds, scale, legacyDensity);
-    else drawComment(drawing, note, bounds, scale, legacyDensity);
+    if (note.kind === "text") return drawComment(drawing, note, bounds, scale, legacyDensity);
+    drawLine(drawing, note, bounds, scale, legacyDensity);
   } finally {
     drawing.restore();
   }

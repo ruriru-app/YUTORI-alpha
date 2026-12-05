@@ -6,6 +6,7 @@ import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,late
 import {renderGrade,questionRegions,studentResult} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
 import {loadPaletteSettings,paletteSettingFields,savePaletteSettings} from './alpha-palette-settings.mjs';
+import {annotationStampMaxLength,loadAnnotationStamps,saveAnnotationStamps} from './alpha-stamp-settings.mjs';
 
 const workspace=document.getElementById('workspace');
 const toast=document.getElementById('site-toast');
@@ -300,6 +301,69 @@ function saveBackup() {
   } catch(error) { message(error.message,true); }
 }
 
+function renderAnnotationStampSettings() {
+  let stamps=loadAnnotationStamps();
+  let editing=null;
+  const title='🔍で使用するスタンプの登録';
+  const entry=el('input',{type:'text',maxlength:annotationStampMaxLength,required:true,
+    placeholder:'例　よくできました！','data-alpha-stamp-entry':''});
+  const list=el('div',{class:'stack','data-alpha-stamp-list':'',hidden:true});
+  const submit=el('button',{type:'submit',class:'primary'},'スタンプを追加');
+  const cancel=button('キャンセル',()=>setEdit(null),{hidden:true});
+
+  function setEdit(index, focus=true) {
+    editing=index;
+    entry.value=index===null?'':stamps[index];
+    submit.textContent=index===null?'スタンプを追加':'変更を保存';
+    cancel.hidden=index===null;
+    if (focus) entry.focus();
+  }
+
+  function save(next) {
+    if (!saveAnnotationStamps(next)) {
+      message('スタンプをこの端末に保存できませんでした。',true);
+      return false;
+    }
+    stamps=next;
+    paintList();
+    return true;
+  }
+
+  function paintList() {
+    list.replaceChildren(...stamps.map((stamp,index)=>el('div',{class:'toolbar'},
+      el('span',{style:{flex:'1 1 12rem',overflowWrap:'anywhere'}},stamp),
+      button('編集',()=>setEdit(index),{'aria-label':'「'+stamp+'」を編集'}),
+      button('削除',()=>{
+        if (!save(stamps.filter((_,item)=>item!==index))) return;
+        if (editing===index) setEdit(null);
+        else if (editing!==null && editing>index) editing-=1;
+        message('スタンプを削除しました。');
+      },{class:'danger','aria-label':'「'+stamp+'」を削除'}))));
+    list.hidden=!stamps.length;
+  }
+
+  const form=el('form',{class:'stack',onsubmit:event=>{
+    event.preventDefault();
+    const value=entry.value.trim();
+    if (!value || value.length>annotationStampMaxLength) {
+      message('スタンプの文字を'+annotationStampMaxLength+'文字以内で入力してください。',true);
+      entry.focus();
+      return;
+    }
+    const next=stamps.slice();
+    const adding=editing===null;
+    if (adding) next.push(value);
+    else next[editing]=value;
+    if (!save(next)) return;
+    setEdit(null);
+    message(adding?'スタンプを追加しました。':'スタンプを更新しました。');
+  }},field('スタンプの文字',entry),el('div',{class:'toolbar'},submit,cancel));
+  paintList();
+
+  return el('section',{class:'panel stack',tabindex:-1,'data-alpha-stamp-settings':'','aria-labelledby':'alpha-stamp-settings-title'},
+    el('h2',{id:'alpha-stamp-settings-title'},title),list,form);
+}
+
 function renderClasses(ctx,editingId) {
   const {root,sidebar}=ctx;
   const selected=state.classes.find(group=>group.id===editingId);
@@ -446,11 +510,15 @@ function renderClasses(ctx,editingId) {
     el('h2',{id:'alpha-palette-settings-title'},'採点パレット設定'),
     el('div',{class:'fields'},paletteFields),
     el('p',{class:'muted'},'ドラッグした位置はこの端末に保存されます。表示位置を選び直すと、指定した隅に戻ります。'));
-  root.append(el('section',{class:'panel stack'},el('h2',{},selected?'クラス名簿を編集':'クラス名簿を登録'),form),palettePanel);
+  const stampPanel=renderAnnotationStampSettings();
+  root.append(el('section',{class:'panel stack'},el('h2',{},selected?'クラス名簿を編集':'クラス名簿を登録'),form),palettePanel,stampPanel);
   sidebar.append(existing,
     el('section',{class:'panel stack'},button('採点パレット設定',()=>{
       palettePanel.scrollIntoView({block:'center'});
       palettePanel.focus({preventScroll:true});
+    }),button('スタンプの登録',()=>{
+      stampPanel.scrollIntoView({block:'center'});
+      stampPanel.focus({preventScroll:true});
     })),
     el('section',{class:'panel stack'},el('h2',{},'バックアップ'),el('p',{class:'muted'},'原本・答案・名簿・採点結果をまとめて保存できます。'),
       el('div',{class:'toolbar'},button('バックアップを保存',saveBackup),

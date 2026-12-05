@@ -291,15 +291,18 @@ button.grade-card-comments {
 }
 .grade-points {font-variant-numeric:tabular-nums}
 .grade-dialog {
-  width:min(68rem,calc(100% - 2rem));height:min(64rem,calc(100dvh - 2rem));
+  width:calc(100% - 1rem);height:calc(100dvh - 1rem);
   max-width:none;max-height:none;padding:0;overflow:hidden;
   border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);color:var(--ink)
 }
 .grade-dialog::backdrop {background:#2c211e80}
 .grade-paper-dialog {display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-width:0;min-height:0}
 .grade-paper-header {display:grid;gap:.48rem;min-width:0;padding:.65rem .85rem;border-bottom:1px solid var(--line)}
-.grade-paper-header .grade-question {align-items:center;gap:.4rem}
-.grade-paper-header h2 {overflow-wrap:anywhere}
+.grade-paper-heading {position:relative;display:flex;align-items:center;justify-content:center;gap:.5rem;padding-inline:4.5rem}
+.grade-paper-students {display:flex;align-items:center;justify-content:center;min-width:0;gap:.55rem}
+.grade-paper-students h2 {min-width:0;overflow-wrap:anywhere;text-align:center}
+.grade-paper-students button,.grade-paper-close {flex-shrink:0;white-space:nowrap;padding:.4rem .6rem;min-height:2.1rem}
+.grade-paper-close {position:absolute;inset-inline-end:0}
 .grade-paper-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:.42rem .65rem;min-width:0}
 .grade-paper-toolbar .grade-actions {gap:.35rem}
 .grade-paper-toolbar button {padding:.38rem .58rem;min-height:2.15rem}
@@ -312,6 +315,7 @@ button.grade-card-comments {
 .grade-annotation-options {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .7rem;min-width:0}
 .grade-paper-options label,.grade-note label,.grade-paper-text-editor label {display:inline-flex;align-items:center;gap:.35rem;font-size:.83rem}
 .grade-paper-options select,.grade-note select,.grade-paper-text-editor select {min-height:2rem;padding:.3rem .36rem;font-size:.83rem}
+.grade-paper-options [data-alpha-annotation-stamp] {width:min(29rem,62vw)}
 .grade-dialog-content {grid-template: minmax(0,1fr) / minmax(0,1fr);gap:0;min-height:0}
 .grade-dialog-content:has(> .grade-paper-notes:not([hidden])) {grid-template-columns:minmax(0,1fr) minmax(13rem,23%)}
 .grade-paper-workspace {position:relative;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);min-width:0;min-height:0}
@@ -320,8 +324,14 @@ button.grade-card-comments {
   padding:.65rem;background:var(--background);scrollbar-gutter:stable;
   scrollbar-color:#a8c7e8 transparent;
 }
-.grade-paper-sheet {margin-inline:auto;background:var(--paper);box-shadow:0 0 0 1px var(--line)}
+.grade-paper-sheet {position:relative;margin-inline:auto;background:var(--paper);box-shadow:0 0 0 1px var(--line)}
 .grade-paper-sheet canvas {display:block;width:100%;height:auto;max-width:none}
+.grade-paper-text-moves {position:absolute;inset:0;pointer-events:none}
+button.grade-paper-text-move,button.grade-paper-text-move:hover:not(:disabled) {
+  position:absolute;pointer-events:auto;touch-action:none;cursor:grab;
+  min-height:0;border:0;padding:0;background:transparent;
+}
+button.grade-paper-text-move:active {cursor:grabbing}
 .grade-paper-notes {display:grid;align-content:start;gap:.45rem;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:.65rem;border-inline-start:1px solid var(--line)}
 .grade-paper-notes > .muted {font-size:.81rem}
 .grade-paper-notes .grade-notes {gap:.5rem}
@@ -340,6 +350,11 @@ button.grade-card-comments {
 @media (max-width:760px) {
   .grade-dialog {width:calc(100% - .8rem);height:calc(100dvh - .8rem);border-radius:10px}
   .grade-paper-header,.grade-paper {padding:.45rem}
+  .grade-paper-heading {justify-content:space-between;padding-inline:0}
+  .grade-paper-close {position:static}
+  .grade-paper-students {gap:.32rem}
+  .grade-paper-students h2 {font-size:.96rem}
+  .grade-paper-students button,.grade-paper-close {padding:.3rem .4rem;font-size:.81rem}
   .grade-paper-toolbar {gap:.26rem .42rem}
   .grade-paper-toolbar .grade-actions {gap:.25rem}
   .grade-paper-toolbar button {padding:.32rem .4rem;font-size:.83rem}

@@ -187,6 +187,9 @@ test("answer paper follows the question at 300% and edits anchored text before s
   await drawing.fire("click");
   const style = attr("data-alpha-annotation-line-style");
   const thickness = attr("data-alpha-annotation-line-thickness");
+  assert.equal(style.value, "wave");
+  assert.equal(thickness.value, "thin");
+  assert.ok(style.children.some(node => node.attrs.value === "double"));
   style.value = "wave";
   thickness.value = "thick";
   await style.fire("change");
@@ -239,10 +242,18 @@ test("answer paper follows the question at 300% and edits anchored text before s
   assert.deepEqual([form.style.left, form.style.top], ["32px", "84px"]);
   await form.fire("submit");
   assert.equal(form.hidden, true);
-  assert.deepEqual(row.grades.written.notes[2], { kind: "text", x: .7, y: 170 / 300, text: "一行目\n二行目", size: "large", box: true });
+  assert.deepEqual(row.grades.written.notes[2], { kind: "text", x: .7, y: 170 / 300, text: "一行目\n二行目", size: "large" });
   assert.match(cardComment.textContent, /以前の注釈.*一行目\s+二行目/su);
   assert.equal(viewMode.attrs["aria-pressed"], "true");
   assert.equal(canvas.style.touchAction, "auto");
+
+  const move = attr("data-alpha-move-text", "2");
+  assert.ok(move);
+  await move.fire("pointerdown", { ...pointer, clientX: 80, clientY: 120 });
+  await move.fire("pointermove", { ...pointer, clientX: 100, clientY: 150 });
+  await move.fire("pointerup", { ...pointer, clientX: 100, clientY: 150 });
+  assert.ok(Math.abs(row.grades.written.notes[2].x - .75) < 1e-10);
+  assert.ok(Math.abs(row.grades.written.notes[2].y - (170 / 300 + .1)) < 1e-10);
 
   const third = attr("data-alpha-annotation-index", "2");
   const noteSize = third.find(node => Object.hasOwn(node.attrs, "data-alpha-annotation-note-size"));
@@ -263,6 +274,55 @@ test("answer paper follows the question at 300% and edits anchored text before s
   assert.equal(Math.round(paper.scrollLeft), 20);
   assert.equal(Math.round(paper.scrollTop), 100);
   assert.equal(root.find(node => node.attrs.id === "alpha-grade-answers").attrs["aria-labelledby"], "alpha-grade-tab-1");
+});
+
+test("the answer dialog moves among available students on the same question", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  const makeRow = (no, name, fields) => ({ ...structuredClone(submitted), no, name, ...fields });
+  const { byClass, tab } = gradeView(renderGrade, {
+    grades: { written: { notes: [{ kind: "text", text: "最初の児童", x: .3, y: .3 }] } },
+    additionalRows: [makeRow(2, "欠席児童", { absent: true }), makeRow(3, "架空二人目", {})],
+  });
+  await byClass("grade-card-zoom", "button").fire("click");
+  const dialog = byClass("grade-dialog");
+  const title = dialog.find(node => node.tag === "h2");
+  const button = value => dialog.find(node => node.attrs["data-alpha-answer-student"] === value);
+  const note = () => dialog.find(node => node.attrs["data-alpha-annotation-index"] === "0");
+  assert.ok(button("previous"));
+  assert.equal(button("previous").disabled, true);
+  assert.ok(note());
+  await button("next").fire("click");
+  assert.equal(byClass("grade-dialog"), dialog);
+  assert.equal(title.textContent, "3番 架空二人目");
+  assert.equal(tab(1).attrs["aria-selected"], "true");
+  assert.equal(button("next").disabled, true);
+  assert.equal(note(), null);
+
+  await button("previous").fire("click");
+  assert.equal(title.textContent, "1番 架空児童");
+  assert.ok(note());
+
+  const attr = (key, value) => dialog.find(node => Object.hasOwn(node.attrs, key)
+    && (value === undefined || value === node.attrs[key]));
+  const canvas = dialog.find(node => node.tag === "canvas");
+  const preview = byClass("grade-paper");
+  preview.getBoundingClientRect = () => ({ left: 50, top: 40, width: 200, height: 200 });
+  canvas.getBoundingClientRect = () => ({
+    left: 50 - preview.scrollLeft, top: 40 - preview.scrollTop, width: 600, height: 900,
+  });
+  const zoom = attr("data-alpha-answer-zoom");
+  zoom.value = "275";
+  await zoom.fire("input");
+  await attr("data-alpha-answer-page", "1").fire("click");
+  preview.scrollLeft = 213;
+  preview.scrollTop = 347;
+
+  await button("next").fire("click");
+  assert.equal(zoom.value, "275");
+  assert.equal(attr("data-alpha-answer-page", "1").attrs["aria-pressed"], "true");
+  assert.deepEqual([preview.scrollLeft, preview.scrollTop].map(Math.round), [213, 347]);
+  await button("previous").fire("click");
+  assert.deepEqual([preview.scrollLeft, preview.scrollTop].map(Math.round), [213, 347]);
 });
 
 test("the palette toggles only the current matching pen mark and replaces a different mark", async () => {
@@ -299,7 +359,8 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, na
     constructor(tag, attrs = {}, children = []) {
       this.tag = tag;
       this.attrs = attrs;
-      this.children = children;
+      this.children = [];
+      this.append(...children);
       this.handlers = {};
       this.style = { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } };
       this.dataset = {};
@@ -308,8 +369,19 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, na
     }
     addEventListener(event, callback) { this.handlers[event] = callback; }
     setAttribute(key, value) { this.attrs[key] = value; }
-    append(...children) { this.children.push(...children); }
-    replaceChildren(...children) { this.children = children; }
+    append(...children) {
+      this.children.push(...children);
+      for (const child of children) if (child instanceof GradeNode) child.parent = this;
+    }
+    replaceChildren(...children) {
+      for (const child of this.children) if (child instanceof GradeNode) child.parent = null;
+      this.children = [];
+      this.append(...children);
+    }
+    remove() {
+      if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+      this.parent = null;
+    }
     getBoundingClientRect() { return { width: 300, height: 100, top: 80, left: 892, right: 1192 }; }
     focus() { ownerDocument.activeElement = this; }
     select() {}
