@@ -19,7 +19,15 @@ const resultMarks = new Set(["ok", "ng", "partial"]);
 function suggestedPaperSettings(pages, layout) {
   const {mmWidth, mmHeight} = pageSize(pages[0]);
   const originalOrientation = mmWidth > mmHeight ? "landscape" : "portrait";
-  if (layout === "redo") return {paper: "B4", orientation: originalOrientation};
+  if (layout === "redo") {
+    const portraitDuplex = pages.length === 2 && pages.every(page => {
+      const {mmWidth, mmHeight} = pageSize(page);
+      return mmHeight > mmWidth;
+    });
+    return portraitDuplex
+      ? {paper: "B4", orientation: "landscape", redoColumns: 2}
+      : {paper: "B4", orientation: originalOrientation, redoColumns: undefined};
+  }
   if (layout === "two-up" && pages.length > 1) {
     const images = pages.slice(0, 2).map(page => {
       const {mmWidth, mmHeight} = pageSize(page);
@@ -308,12 +316,14 @@ function redoProblemGeometry(sourcePages, {problem, questions, subquestions, rat
   return {w, h, blockWidth, blockHeight: y + rowHeight, answerOutlines, answerCrops, subquestionCrops};
 }
 
-function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized) {
+function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized, columns) {
   const right = widthMm - redoMargin;
   const bottom = heightMm - redoMargin;
   const top = redoMargin + 16;
   const contentWidth = right - redoMargin;
   const contentHeight = bottom - top;
+  const fixedColumns = columns === 2 || columns === 3;
+  const groupWidth = fixedColumns ? (contentWidth - (columns - 1) * redoGap) / columns : contentWidth;
   const oversized = [];
   const noSpace = [];
   const reduced = [];
@@ -322,7 +332,7 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized) {
     const geometry = redoProblemGeometry(sourcePages, item);
     const labelHeight = redoLabelHeight + redoRateLineHeight * item.rateLines.length;
     const blockHeight = labelHeight + geometry.blockHeight;
-    const widthScale = geometry.blockWidth > contentWidth + redoTolerance ? contentWidth / geometry.blockWidth : 1;
+    const widthScale = geometry.blockWidth > groupWidth + redoTolerance ? groupWidth / geometry.blockWidth : 1;
     const tooTall = blockHeight * widthScale > contentHeight + redoTolerance;
     if (tooTall && !fitOversized) {
       oversized.push(item.sectionLabel);
@@ -332,7 +342,7 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized) {
     return [{item, geometry, labelHeight, scale, width: geometry.blockWidth * scale, height: blockHeight * scale}];
   });
 
-  function pack(ordered, place) {
+  function packRows(ordered, place) {
     let x = redoMargin;
     let y = top;
     let rowHeight = 0;
@@ -350,6 +360,24 @@ function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized) {
     return true;
   }
 
+  function packColumns(ordered, place) {
+    let column = 0;
+    let x = redoMargin;
+    let y = top;
+    for (const candidate of ordered) {
+      if (y + candidate.height > bottom + redoTolerance) {
+        column += 1;
+        if (column >= columns) return false;
+        x = redoMargin + column * (groupWidth + redoGap);
+        y = top;
+      }
+      place?.(candidate, x, y);
+      y += candidate.height + redoGap;
+    }
+    return true;
+  }
+
+  const pack = fixedColumns ? packColumns : packRows;
   const byNumber = (left, right) => left.item.number - right.item.number;
   let selected = candidates.toSorted(byNumber);
   if (!pack(selected)) {
@@ -418,7 +446,7 @@ export function makeReturnPlan(session, options = {}) {
       const {widthMm, heightMm} = plan[0];
       plan.push({
         ...student, kind: items.length || averages.length ? "redo" : "blank", pages: [], side: 2, widthMm, heightMm,
-        redo: {...redoLayout(widthMm, heightMm, sourcePages, items, options.redoFitOversized), averages},
+        redo: {...redoLayout(widthMm, heightMm, sourcePages, items, options.redoFitOversized, options.redoColumns), averages},
       });
     } else if (practice) {
       const items = practiceItems(session.template, student.row, {
@@ -1404,8 +1432,10 @@ export function renderIndividual(ctx, sessionId) {
     el("p", {class: "muted"}, "上の大問を優先します。右端のつまみや矢印で並べ替えられます。"),
     priorityList,
     el("div", {class: "toolbar"}, resetPriority));
+  const redoColumns = buttonChoices("解き直し面の列数", [["auto", "自動"], ["2", "2列"], ["3", "3列"]],
+    "data-alpha-redo-columns", value => changePaperSetting("redoColumns", value === "auto" ? undefined : Number(value), true));
   const redoSettings = el("div", {class: "return-setting-details"},
-    redoOrderTabs, accuracySettings, prioritySettings,
+    redoColumns, redoOrderTabs, accuracySettings, prioritySettings,
     el("div", {class: "toolbar"},
       action("全大問を選択", () => selectRedoSections(true)),
       action("全大問を解除", () => selectRedoSections(false))),
@@ -1421,7 +1451,7 @@ export function renderIndividual(ctx, sessionId) {
     backStatistic("クラス平均を載せる", "class-average", "redoClassAverage"),
     backStatistic("学年平均を載せる", "grade-average", "redoGradeAverage"),
     backStatistic("掲載する小問の正答率を載せる", "correct-rate", "redoCorrectRate"));
-  const redoHint = el("p", {class: "muted"}, "幅は用紙に合わせ、裏面1ページに入る問題を番号順に載せます。");
+  const redoHint = el("p", {class: "muted"}, "解き直しは裏面1ページに番号順で載せます。2列・3列では、左の列から順に読みます。");
   const practiceChoice = checkChoice("漢字練習を裏面に付ける", false, value => {
     options.practice = value;
     refresh(null, value);
@@ -1507,10 +1537,11 @@ export function renderIndividual(ctx, sessionId) {
     }
   }
 
-  function changePaperSetting(key, value) {
+  function changePaperSetting(key, value, showBack = false) {
+    if (options[key] === value) return;
     options[key] = value;
     paperSettings.get(options.layout)[key] = value;
-    refresh();
+    refresh(null, showBack);
   }
 
   function redoModeTab(mode, text) {
@@ -1688,6 +1719,7 @@ export function renderIndividual(ctx, sessionId) {
     showChoiceState(layoutChoice, new Set([options.layout]), Boolean(options.practice));
     showChoiceState(paperChoice, new Set([options.paper]));
     showChoiceState(orientationChoice, new Set([options.orientation]));
+    showChoiceState(redoColumns, new Set([String(options.redoColumns ?? "auto")]));
     showChoiceState(redoSectionChoice, options.redoSectionIds);
     const usePriority = redoOrder === "priority";
     accuracyTab.setAttribute("aria-selected", !usePriority);

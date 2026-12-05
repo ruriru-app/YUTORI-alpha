@@ -544,6 +544,57 @@ test("number-order repacking never displaces a higher-priority major already sel
 });
 
 
+test("redo picks fitting priority groups and prints number order down each selected column", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(297, 420), paper(297, 420)];
+  const widths = [140, 110, 205, 120, 105, 115];
+  const redoProblems = widths.map((width, index) => ({
+    id:"p"+index, page:index < 3 ? 0 : 1, x:.1, y:.08+index*.05, w:width/297, h:120/420,
+  }));
+  const regions = redoProblems.map(({id, page}) => ({id, page, kind:"answer", redoProblemId:id}));
+  const pupil = makeRow("return", Object.fromEntries(regions.map(({id}) => [id, "ng"])), {pages});
+  const active = {template:{pages, regions, redoProblems}, cohorts:[{classId:"a", rows:[pupil]}]};
+  const options = {layout:"redo", paper:"A3", orientation:"landscape", redoPriorityIds:["p5","p2","p4","p1","p0","p3"]};
+  const [, two] = makeReturnPlan(active, {...options, redoColumns:2});
+  assert.deepEqual(two.redo.placements.map(({problem, x, y}) => [problem.id, x, y]), [
+    ["p1",10,31], ["p2",10,161], ["p4",212.5,31], ["p5",212.5,161],
+  ]);
+  assert.deepEqual(two.redo.noSpace, ["表の大問1", "裏の大問4"]);
+  assert.deepEqual(two.redo.placements.map(({scale}) => scale), [1, 197.5/205, 1, 1]);
+
+  const [front, three] = makeReturnPlan(active, {...options, redoColumns:3});
+  assert.deepEqual([front.kind, front.pages, front.widthMm, front.heightMm], ["test",[0,1],420,297]);
+  assert.deepEqual(three.redo.placements.map(({problem, x}) => [problem.id, x]), [
+    ["p0",10], ["p1",10], ["p2",145], ["p3",145], ["p4",280], ["p5",280],
+  ]);
+  assert.deepEqual(three.redo.placements.map(({scale}) => scale), [130/140, 1, 130/205, 1, 1, 1]);
+  assert.equal(three.redo.omitted, 0);
+});
+
+test("column width fits the whole group and additional height reduction remains optional", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(297, 420)];
+  const redoProblems = [
+    {id:"wide", page:0, x:.02, y:.1, w:210/297, h:80/420},
+    {id:"tall", page:0, x:.02, y:.1, w:90/297, h:350/420},
+  ];
+  const regions = redoProblems.map(({id, page}) => ({id, page, kind:"answer", redoProblemId:id}));
+  const pupil = makeRow("return", {wide:"ng", tall:"ng"}, {pages});
+  const active = {template:{pages, regions, redoProblems}, cohorts:[{classId:"a", rows:[pupil]}]};
+  const options = {layout:"redo", paper:"A3", orientation:"landscape", redoColumns:3};
+  const [, defaultBack] = makeReturnPlan(active, options);
+  assert.deepEqual(defaultBack.redo.placements.map(({problem, scale}) => [problem.id, scale]), [["wide", 130/210]]);
+  assert.deepEqual(defaultBack.redo.reduced, ["表の大問1"]);
+  assert.deepEqual(defaultBack.redo.oversized, ["表の大問2"]);
+
+  const [, fitted] = makeReturnPlan(active, {...options, redoFitOversized:true});
+  assert.deepEqual(fitted.redo.placements.map(({problem, x, y, scale}) => [problem.id, x, y, scale]), [
+    ["wide",10,31,130/210], ["tall",145,31,261/355],
+  ]);
+  assert.equal(fitted.redo.omitted, 0);
+});
+
+
 test("redo keeps crop dimensions and considers later problems when a higher-priority block cannot fit", async () => {
   const {makeReturnPlan} = await moduleUnderTest();
   const pages = [paper(420,297)];
