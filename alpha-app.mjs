@@ -640,8 +640,8 @@ function makeWorkspace(view) {
   const label=sideTitles[view] || sideTitles.templates;
   const toggle=button('‹',()=>{sidebarCollapsed=!sidebarCollapsed;update();},
     {class:'workspace-sidebar-toggle','aria-controls':sidebar.id});
-  const aside=el('aside',{class:'workspace-sidebar','aria-label':label},
-    el('div',{class:'workspace-sidebar-heading'},el('h2',{},label),toggle),sidebar);
+  const sidebarHeading=el('div',{class:'workspace-sidebar-heading'},el('h2',{},label),toggle);
+  const aside=el('aside',{class:'workspace-sidebar','aria-label':label},sidebarHeading,sidebar);
   const root=el('div',{class:'screen workspace-main','data-view':view});
   const frame=el('div',{class:'workspace-layout'},aside,root);
   function update() {
@@ -654,7 +654,7 @@ function makeWorkspace(view) {
     toggle.title=label;
   }
   update();
-  return {frame,root,sidebar};
+  return {frame,root,sidebar,sidebarHeading};
 }
 
 function go(view,args={}) {
@@ -665,13 +665,13 @@ function go(view,args={}) {
     return;
   }
   const render=views[view] || renderTemplates;
-  const {frame,root,sidebar}=makeWorkspace(view);
+  const {frame,root,sidebar,sidebarHeading}=makeWorkspace(view);
   workspace.replaceChildren(frame);
   for (const item of document.querySelectorAll('.main-nav [data-route]')) {
     if (item.dataset.route===(view==='scoreScope' && args.from==='individual' ? 'individual' : navSection[view]||view)) item.setAttribute('aria-current','page');
     else item.removeAttribute('aria-current');
   }
-  const ctx={root,sidebar,get state(){ return state; },el,uid,media,go,message,
+  const ctx={root,sidebar,sidebarHeading,get state(){ return state; },el,uid,media,go,message,
     save:saveCurrentState,commitSessionChange,commitSessionChanges,download};
   const handle=error=>{
     if (root.isConnected) root.replaceChildren(empty('画面を開けませんでした',error.message || 'ページを再読み込みしてください。'));

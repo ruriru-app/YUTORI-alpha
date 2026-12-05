@@ -1292,21 +1292,22 @@ function snapshotOptions(options, session) {
 }
 
 export function renderIndividual(ctx, sessionId) {
-  const {root, state, el, sidebar} = ctx;
+  const {root, state, el, sidebar, sidebarHeading} = ctx;
   const session = state.sessions.find(item => item.id === sessionId);
   const action = (label, onclick, attrs = {}) => el("button", {type: "button", onclick, ...attrs}, label);
   const field = (label, input) => el("label", {class: "field"}, el("span", {}, label), input);
-  const backToList = action("戻る", () => ctx.go("individual"));
+  const backToList = action("戻る", () => ctx.go("individual"), {class: "return-menu-back"});
   const repairScores = session?.template?.regions?.some(region => region.kind === "score")
     ? action("得点集計の修正", () => ctx.go("scoreScope", {sessionId, from: "individual"}),
       {"data-alpha-fix-score-scope": sessionId}) : null;
-  const navigation = el("div", {class: "return-menu-navigation"}, backToList, repairScores);
+  const navigation = el("div", {class: "return-menu-navigation"}, sidebarHeading ? null : backToList, repairScores);
+  if (sidebarHeading) sidebarHeading.prepend(backToList);
   const info = el("p", {class: "return-output-info", role: "status", hidden: true});
   const header = el("header", {class: "return-titlebar"},
     el("div", {class: "return-titlebar-heading"}, el("h1", {}, "個票出力"),
       session ? el("p", {class: "return-test-name", title: session.name}, session.name) : null),
     info, sidebar ? null : navigation);
-  if (sidebar) sidebar.replaceChildren(navigation);
+  if (sidebar) sidebar.replaceChildren(...(navigation.childElementCount ? [navigation] : []));
   root.append(header);
   if (!session) {
     root.append(el("p", {class: "notice", role: "status"}, "採点データが見つかりません。"));
@@ -1369,19 +1370,20 @@ export function renderIndividual(ctx, sessionId) {
   const studentPicker = el("details", {class: "return-student-picker", "data-alpha-return-student-picker": ""},
     studentSummary, previewStudentList);
   const pageNav = el("div", {class: "return-page-nav toolbar", role: "group", "aria-label": "プレビューするページ"});
-  const previewNavigation = el("div", {class: "return-preview-navigation", hidden: true}, studentPicker, pageNav);
+  const downloadButton = action("返却用PDFを保存", exportPdf, {class: "primary return-save-pdf", disabled: true});
+  const previewNavigation = el("div", {class: "return-preview-navigation"}, studentPicker,
+    el("div", {class: "return-page-actions"}, pageNav, downloadButton));
   const practiceChoices = el("details", {class: "return-practice-choices", hidden: true},
     el("summary", {}, "この児童の練習に載せる語句"));
   const practiceList = el("div", {class: "return-checklist"});
   practiceChoices.append(practiceList);
-  const downloadButton = action("返却用PDFを保存", exportPdf, {class: "primary"});
   const classChoice = selectControl([["", "すべてのクラス"], ...classes.map(cohort => [cohort.classId, cohort.name])],
     value => {
       options.classId = value;
       renderStudents();
       refresh();
     });
-  const layoutChoices = [["duplex", "両面・原本の順番"], ["two-up", "2 in 1・片面"]];
+  const layoutChoices = [["duplex", "原本順・両面"], ["two-up", "2 in 1・片面"]];
   if (canRedo) layoutChoices.push(["redo", "解き直し付き"]);
   const layoutChoice = buttonChoices("答案の配置", layoutChoices, "data-alpha-return-layout", value => {
     if (options.layout === value) return;
@@ -1511,11 +1513,10 @@ export function renderIndividual(ctx, sessionId) {
       practiceChoice,
       practiceControls) : null);
   const preview = el("section", {class: "panel return-preview"},
-    el("div", {class: "return-preview-heading"}, el("h2", {}, "返却PDFプレビュー"), previewNavigation,
-      sidebar ? null : downloadButton),
+    el("div", {class: "return-preview-heading"}, el("h2", {}, "返却PDFプレビュー"), previewNavigation),
     omittedNotice, practiceChoices, notice, progress, frame);
   if (sidebar) {
-    sidebar.append(downloadButton, optionsForm);
+    sidebar.append(optionsForm);
     root.append(preview);
   } else {
     root.append(el("div", {class: "return-workspace"}, optionsForm, preview));
@@ -1786,8 +1787,8 @@ export function renderIndividual(ctx, sessionId) {
   }
 
   function renderPreviewNavigation(page) {
-    previewNavigation.hidden = !page;
     studentPicker.hidden = !page;
+    pageNav.hidden = !page;
     if (!page) {
       studentPicker.open = false;
       pageNav.replaceChildren();
