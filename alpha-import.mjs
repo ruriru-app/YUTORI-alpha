@@ -904,12 +904,13 @@ function redoRegistrationGrid(ctx, draft, active, { selectTarget, refreshCriteri
   function childRow(problem, subquestion, position) {
     const answer = redoAnswerFor(draft, problem, subquestion);
     const label = redoRegistrationLabel(draft, problem) + ' ' + subquestion.label;
-    const criterion = select(ctx, '観点', criterionChoicesFor(draft, redoInheritLabel(problem)),
-      redoCriterionChoice(problem, subquestion, answer), (value) => {
+    const inherited = redoInheritLabel(problem);
+    const criterionValue = redoCriterionChoice(problem, subquestion, answer);
+    const criterion = select(ctx, '観点', criterionChoicesFor(draft, inherited), criterionValue, (value) => {
         setRedoSubquestionCriterion(problem, subquestion, answer, value);
         refreshCriteria?.();
-      }, { 'aria-label': label + 'の観点', 'data-alpha-redo-minor-criterion': subquestion.id,
-        'data-alpha-redo-rubric-problem': problem.id });
+      }, { 'aria-label': label + 'の観点', title: criterionValue || inherited,
+        'data-alpha-redo-minor-criterion': subquestion.id, 'data-alpha-redo-rubric-problem': problem.id });
     const points = input(ctx, '配点', redoPoints(subquestion, answer), (control) => {
       const value = control.valueAsNumber;
       if (!Number.isFinite(value) || value < 0) return;
@@ -1180,7 +1181,12 @@ export function renderTemplate(ctx, id) {
       }
       for (const control of fields('select[data-alpha-redo-minor-criterion]')) {
         const { problem, slot } = slotAt(control, 'data-alpha-redo-minor-criterion');
-        if (slot) loadOptions(control, redoInheritLabel(problem), redoCriterionChoice(problem, slot, redoAnswerFor(draft, problem, slot)));
+        if (slot) {
+          const inherited = redoInheritLabel(problem);
+          const value = redoCriterionChoice(problem, slot, redoAnswerFor(draft, problem, slot));
+          loadOptions(control, inherited, value);
+          control.title = value || inherited;
+        }
       }
       for (const control of fields('select[data-alpha-criterion]')) {
         const region = regions.get(control.getAttribute('data-alpha-criterion'));

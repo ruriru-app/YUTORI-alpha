@@ -1434,11 +1434,14 @@ export function renderIndividual(ctx, sessionId) {
     el("div", {class: "toolbar"}, resetPriority));
   const redoColumns = buttonChoices("解き直し面の列数", [["auto", "自動"], ["2", "2列"], ["3", "3列"]],
     "data-alpha-redo-columns", value => changePaperSetting("redoColumns", value === "auto" ? undefined : Number(value), true));
+  const redoSelection = el("div", {class: "return-redo-tabset"}, redoOrderTabs,
+    el("div", {class: "return-setting-details return-redo-tab-body"},
+      accuracySettings, prioritySettings,
+      el("div", {class: "toolbar"},
+        action("全大問を選択", () => selectRedoSections(true)),
+        action("全大問を解除", () => selectRedoSections(false)))));
   const redoSettings = el("div", {class: "return-setting-details"},
-    redoColumns, redoOrderTabs, accuracySettings, prioritySettings,
-    el("div", {class: "toolbar"},
-      action("全大問を選択", () => selectRedoSections(true)),
-      action("全大問を解除", () => selectRedoSections(false))),
+    redoColumns, redoSelection,
     checkChoice("縦に収まらない大問も縮小して載せる", false, value => {
       options.redoFitOversized = value;
       refresh(null, true);

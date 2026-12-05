@@ -475,6 +475,10 @@ button.alpha-import-box {
   padding: 0;
 }
 
+.workspace-layout:has(> .workspace-main[data-view="template"]) .workspace-sidebar-body {
+  scrollbar-gutter: stable;
+}
+
 .alpha-registration-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -554,8 +558,10 @@ button.alpha-import-box {
   --redo-column-gap: .4rem;
   --redo-cell-gap: .3rem;
   --redo-delete-size: 2rem;
-  --redo-subquestions-min: calc(21.1rem + var(--redo-delete-size));
-  --redo-rubric-columns: 3.12rem 3.45rem 3.45rem minmax(6.4rem, 1fr) 3.2rem var(--redo-delete-size);
+  --redo-small-label: 3.12rem;
+  --redo-image-button: 3.45rem;
+  --redo-criterion-width: 3.25rem;
+  --redo-points-width: 3.2rem;
 }
 
 .alpha-redo-grid,
@@ -566,6 +572,8 @@ button.alpha-import-box {
 }
 
 .alpha-redo-side {
+  --redo-subquestions-min: calc(var(--redo-small-label) + 2 * var(--redo-image-button) + var(--redo-criterion-width) + var(--redo-points-width) + var(--redo-delete-size) + 5 * var(--redo-cell-gap));
+  --redo-rubric-columns: var(--redo-small-label) var(--redo-image-button) var(--redo-image-button) var(--redo-criterion-width) var(--redo-points-width) var(--redo-delete-size);
   grid-template-columns: 1.4rem minmax(0, 1fr);
 }
 
@@ -723,31 +731,25 @@ button.alpha-redo-grid-cell[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px var(--accent-dark);
 }
 
-@media (900px < width <= 1320px) {
-  .workspace-layout:not(.is-sidebar-collapsed):has(> .workspace-main[data-view="template"]):has([data-alpha-registration-section="questions"][aria-selected="true"]) {
-    grid-template-columns: minmax(31.5rem, 11fr) minmax(0, 13fr);
-  }
-}
-
-@media (825px < width <= 900px) {
-  .workspace-layout:not(.is-sidebar-collapsed):has(> .workspace-main[data-view="template"]):has([data-alpha-registration-section="questions"][aria-selected="true"]) {
+@media (825px < width <= 980px) {
+  .workspace-layout:not(.is-sidebar-collapsed):has(> .workspace-main[data-view="template"]) {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 900px) {
-  .workspace-layout:has([data-alpha-registration-section="questions"][aria-selected="true"]) > .workspace-sidebar {
+@media (max-width: 980px) {
+  .workspace-layout:has(> .workspace-main[data-view="template"]) > .workspace-sidebar {
     position: static;
     min-height: 0;
     max-height: clamp(20rem, 48dvh, 36rem);
   }
 
-  .workspace-layout:has([data-alpha-registration-section="questions"][aria-selected="true"]) .workspace-sidebar-body {
+  .workspace-layout:has(> .workspace-main[data-view="template"]) .workspace-sidebar-body {
     max-height: none;
     overflow: auto;
   }
 
-  .workspace-layout:has([data-alpha-registration-section="questions"][aria-selected="true"]) > .workspace-main[data-view="template"] {
+  .workspace-main[data-view="template"] {
     min-height: 0;
   }
 
@@ -767,10 +769,8 @@ button.alpha-redo-grid-cell[aria-pressed="true"] {
     --redo-cell-gap: .22rem;
     --redo-small-label: 2.65rem;
     --redo-image-button: 3.25rem;
-    --redo-criterion-min: 5.2rem;
+    --redo-criterion-width: 2.75rem;
     --redo-points-width: 2.85rem;
-    --redo-subquestions-min: calc(var(--redo-small-label) + 2 * var(--redo-image-button) + var(--redo-criterion-min) + var(--redo-points-width) + var(--redo-delete-size) + 5 * var(--redo-cell-gap));
-    --redo-rubric-columns: var(--redo-small-label) var(--redo-image-button) var(--redo-image-button) minmax(var(--redo-criterion-min), 1fr) var(--redo-points-width) var(--redo-delete-size);
   }
 
   .alpha-redo-side-title {
@@ -808,6 +808,24 @@ button.alpha-redo-grid-cell[aria-pressed="true"] {
   .alpha-redo-subquestions {
     min-width: var(--redo-subquestions-min);
     flex-basis: auto;
+  }
+}
+
+@container (max-width: 20rem) {
+  .alpha-redo-side {
+    --redo-small-label: 2.45rem;
+    --redo-image-button: 2.9rem;
+    --redo-points-width: 2.6rem;
+    --redo-cell-gap: .16rem;
+  }
+
+  .alpha-redo-subquestion-label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .alpha-redo-grid-label {
+    font-size: .81rem;
   }
 }
 

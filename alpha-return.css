@@ -44,26 +44,44 @@
   font-weight: 650;
 }
 
+.return-redo-tabset {
+  min-width: 0;
+}
+
 .return-redo-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .3rem;
-  padding: .2rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--paper);
+  gap: .2rem;
+  border-bottom: 1px solid var(--line);
 }
 
-.return-redo-tabs button {
-  padding: .45rem .25rem;
+.return-redo-tabs [role=tab] {
+  min-width: 0;
+  padding: .55rem .25rem;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--accent-light);
+  color: var(--accent-dark);
   font-size: .85rem;
 }
 
-.return-redo-tabs button[aria-selected=true] {
-  background: var(--accent);
-  border-color: var(--accent-dark);
-  color: #193553;
+.return-redo-tabs [role=tab][aria-selected=true] {
+  position: relative;
+  margin-bottom: -1px;
+  border-bottom: 1px solid var(--paper);
+  background: var(--paper);
+  box-shadow: inset 0 3px var(--accent);
+  color: var(--ink);
   font-weight: 650;
+}
+
+.return-redo-tab-body {
+  padding: .6rem;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+  background: var(--paper);
 }
 
 .return-redo-priority-list {
