@@ -1322,6 +1322,7 @@ export function renderIndividual(ctx, sessionId) {
     return;
   }
 
+  root.classList.add("return-detail");
   const modelQuestions = questionRegions(template).filter(question => String(question.answer ?? "").trim());
   const modelRegions = (template.regions ?? []).filter(region => region.kind === "model");
   const statsRegions = (template.regions ?? []).filter(region => region.kind === "stats");
