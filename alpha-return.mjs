@@ -101,10 +101,13 @@ function redoProblemsFor(template) {
   });
 }
 
+function redoSectionLabel(problem, number) {
+  return (problem.page === 0 ? "表" : "裏") + "の大問" + number;
+}
+
 export function redoSectionChoices(template) {
   return redoProblemsFor(template).map(({problem, number}) => ({
-    id: problem.id,
-    label: (problem.page === 0 ? "表" : "裏") + "の大問" + number,
+    id: problem.id, label: redoSectionLabel(problem, number),
   }));
 }
 
@@ -168,40 +171,42 @@ function redoRateLines(smallQuestions, widthMm) {
   return lines;
 }
 
-function redoItemsForStudent(ranked, row, pages, printRates) {
-  return ranked.flatMap(({problem, smallQuestions}) => {
-    const selected = smallQuestions.filter(({questions}) =>
-      questions.some(question => assessedMark(row, question) === "ng"));
+function redoItemsForStudent(ranked, row, pages, printRates, includePartial) {
+  const needsRedo = question => {
+    const mark = assessedMark(row, question);
+    return mark === "ng" || (includePartial && mark === "partial");
+  };
+  return ranked.flatMap(({problem, sectionLabel, smallQuestions}) => {
+    const selected = smallQuestions.filter(({questions}) => questions.some(needsRedo));
     if (!selected.length) return [];
 
-    const fallback = selected.filter(small => !small.region);
+    const selectedSlots = new Set(selected);
     const contained = smallQuestions.filter(small => small.region && containsRedoRegion(problem, small.region));
     const inside = new Set(contained);
-    const wrongAnswers = small => small.questions.filter(question => assessedMark(row, question) === "ng"
-      && validPageRect(pages, question));
-    const insideAnswers = small => small.questions.filter(question => validPageRect(pages, question)
-      && containsRedoRegion(problem, question));
-    const questions = [...fallback.flatMap(wrongAnswers),
-      ...selected.filter(small => inside.has(small)).flatMap(small =>
-        wrongAnswers(small).filter(answer => containsRedoRegion(problem, answer)))];
-    const keptAnswers = contained.flatMap(insideAnswers);
-    const visibleAnswers = new Set([...questions, ...keptAnswers]);
-    const childPrompts = smallQuestions.flatMap(small => !inside.has(small) && small.region ? [small.region] : []);
-    const coveredAnswers = smallQuestions.flatMap(small => small.questions.filter(question =>
-      !visibleAnswers.has(question) && validPageRect(pages, question)));
-    const selectedSlots = new Set(selected);
+    const validAnswers = small => small.questions.filter(question => validPageRect(pages, question));
+    const allAnswers = smallQuestions.flatMap(validAnswers);
+    const belongsInMajor = answer => containsRedoRegion(problem, answer);
+    const targetAnswers = new Map(selected.map(small => [small, validAnswers(small).filter(needsRedo)]));
+    const targets = [...targetAnswers.values()].flat();
     const otherPrompts = smallQuestions.flatMap(small =>
       (inside.has(small) || !selectedSlots.has(small)) && small.region ? [small.region] : []);
-    const otherAnswers = smallQuestions.flatMap(small => small.questions.filter(question =>
-      (inside.has(small) || assessedMark(row, question) !== "ng") && validPageRect(pages, question)));
+    const subquestions = selected.filter(small => small.region && !inside.has(small)).map(small => {
+      const questions = targetAnswers.get(small).filter(answer =>
+        containsRedoRegion(small.region, answer));
+      return {...small, questions, masks: [...otherPrompts, ...allAnswers.filter(answer => !questions.includes(answer))]};
+    });
+    const drawnInSmall = new Set(subquestions.flatMap(small => small.questions));
+    const questions = targets.filter(answer => !drawnInSmall.has(answer));
+    const mainAnswers = new Set([...questions.filter(belongsInMajor), ...contained.flatMap(small =>
+      validAnswers(small).filter(belongsInMajor))]);
+    const relocatedAnswers = new Set(targets.filter(answer => drawnInSmall.has(answer) || !belongsInMajor(answer)));
+    const childPrompts = smallQuestions.flatMap(small => !inside.has(small) && small.region ? [small.region] : []);
+    const coveredAnswers = allAnswers.filter(answer => !mainAnswers.has(answer) && !relocatedAnswers.has(answer));
     return [{
-      problem, questions, masks: [...childPrompts, ...coveredAnswers],
-      preserve: [...contained.map(small => small.region), ...keptAnswers],
-      subquestions: selected.filter(small => small.region && !inside.has(small)).map(small => ({
-        ...small, questions: wrongAnswers(small), masks: [...otherPrompts, ...otherAnswers],
-      })),
+      problem, sectionLabel, questions, masks: [...childPrompts, ...coveredAnswers], relocatedAnswers: [...relocatedAnswers],
+      preserve: [...contained.map(small => small.region), ...mainAnswers], subquestions,
       rateLines: printRates ? redoRateLines(selected, problem.w * pageSize(pages[problem.page]).mmWidth) : [],
-      missing: fallback.filter(small => small.hasSmallQuestion).length,
+      missing: selected.filter(small => !small.region && small.hasSmallQuestion).length,
     }];
   });
 }
@@ -224,7 +229,8 @@ function redoClassPlan(problems, session, cohort, options) {
   if (redoGradeAverage) addAverage("学年平均", gradeStats);
 
   const ranked = problems.map(item => ({
-    problem: item.problem, rate: groupedCorrectRate(item.questions, rows) ?? -1,
+    problem: item.problem, sectionLabel: redoSectionLabel(item.problem, item.number),
+    rate: groupedCorrectRate(item.questions, rows) ?? -1,
     smallQuestions: redoSmallQuestions(item, session.template.pages, stats, rows),
   })).sort((left, right) => right.rate - left.rate);
   return {ranked, averages};
@@ -296,40 +302,59 @@ function redoProblemGeometry(sourcePages, {problem, questions, subquestions, rat
   return {w, h, blockWidth, blockHeight: y + rowHeight, answerOutlines, answerCrops, subquestionCrops};
 }
 
-function redoLayout(widthMm, heightMm, sourcePages, problems) {
+function redoLayout(widthMm, heightMm, sourcePages, problems, fitOversized) {
   const right = widthMm - redoMargin;
   const bottom = heightMm - redoMargin;
+  const top = redoMargin + 16;
+  const contentWidth = right - redoMargin;
+  const contentHeight = bottom - top;
   const placements = [];
+  const oversized = [];
+  const noSpace = [];
+  const reduced = [];
   let x = redoMargin;
-  let y = redoMargin + 16;
+  let y = top;
   let rowHeight = 0;
   let missing = 0;
   for (const item of problems) {
-    const {problem, rateLines, masks, preserve} = item;
+    const {problem, rateLines, masks, preserve, relocatedAnswers} = item;
     const {w, h, blockWidth, blockHeight, answerOutlines, answerCrops, subquestionCrops} =
       redoProblemGeometry(sourcePages, item);
     const labelHeight = redoLabelHeight + redoRateLineHeight * rateLines.length;
-    const height = labelHeight + blockHeight;
-    if (blockWidth > right - redoMargin + redoTolerance) break;
-    if (x + blockWidth > right + redoTolerance) {
+    const blockTotalHeight = labelHeight + blockHeight;
+    const tooLarge = blockWidth > contentWidth + redoTolerance || blockTotalHeight > contentHeight + redoTolerance;
+    if (tooLarge && !fitOversized) {
+      oversized.push(item.sectionLabel);
+      continue;
+    }
+    const scale = tooLarge ? Math.min(contentWidth / blockWidth, contentHeight / blockTotalHeight) : 1;
+    const width = blockWidth * scale;
+    const height = blockTotalHeight * scale;
+    const nextRow = x + width > right + redoTolerance;
+    const candidateY = nextRow ? y + rowHeight + redoGap : y;
+    if (candidateY + height > bottom + redoTolerance) {
+      noSpace.push(item.sectionLabel);
+      continue;
+    }
+    if (nextRow) {
       x = redoMargin;
-      y += rowHeight + redoGap;
+      y = candidateY;
       rowHeight = 0;
     }
-    if (y + height > bottom + redoTolerance) break;
+    if (tooLarge) reduced.push(item.sectionLabel);
 
     const promptY = y + labelHeight;
     const positioned = bounds => ({...bounds, x: x + bounds.x, y: promptY + bounds.y});
     placements.push({
-      problem, x, y: promptY, w, h, rateLines, masks, preserve, labelWidth: blockWidth,
+      problem, x, y: promptY, w, h, scale, rateLines, masks, preserve, relocatedAnswers, labelWidth: blockWidth,
       answerOutlines: answerOutlines.map(positioned), answerCrops: answerCrops.map(positioned),
       subquestionCrops: subquestionCrops.map(positioned),
     });
     missing += item.missing;
-    x += blockWidth + redoGap;
+    x += width + redoGap;
     rowHeight = Math.max(rowHeight, height);
   }
-  return {placements, omitted: problems.length - placements.length, missing};
+  return {placements, omitted: oversized.length + noSpace.length, oversized, noSpace, reduced, missing};
 }
 
 export function makeReturnPlan(session, options = {}) {
@@ -362,11 +387,11 @@ export function makeReturnPlan(session, options = {}) {
         rankedByClass.set(cohort, redoClassPlan(redoProblems, session, cohort, options));
       }
       const {ranked, averages} = rankedByClass.get(cohort);
-      const items = redoItemsForStudent(ranked, row, sourcePages, options.redoCorrectRate);
+      const items = redoItemsForStudent(ranked, row, sourcePages, options.redoCorrectRate, options.redoIncludePartial);
       const {widthMm, heightMm} = plan[0];
       plan.push({
         ...student, kind: items.length || averages.length ? "redo" : "blank", pages: [], side: 2, widthMm, heightMm,
-        redo: {...redoLayout(widthMm, heightMm, sourcePages, items), averages},
+        redo: {...redoLayout(widthMm, heightMm, sourcePages, items, options.redoFitOversized), averages},
       });
     } else if (practice) {
       const items = practiceItems(session.template, student.row, {
@@ -966,12 +991,12 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
   const maxEdge = Math.max(canvas.width, canvas.height);
   drawing.save();
 
-  async function drawOriginalCrop(region, {x, y, w, h, masks = [], preserve = []}) {
+  async function drawOriginalCrop(region, {x, y, w, h, masks = [], preserve = [], relocatedAnswers = []}) {
     const page = template.pages[region.page];
     const crop = await ctx.media.crop(page, region, {maxEdge});
     try {
       drawing.drawImage(crop, x, y, w, h);
-      if (!masks.length) return;
+      if (!masks.length && !relocatedAnswers.length) return;
       const {mmWidth, mmHeight} = pageSize(page);
       const padX = redoMaskPaddingMm / mmWidth;
       const padY = redoMaskPaddingMm / mmHeight;
@@ -986,14 +1011,19 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
           right: (right - region.x) * mmWidth, bottom: (bottom - region.y) * mmHeight,
         } : null;
       };
+      function erase(boundsList) {
+        if (!boundsList.length) return;
+        drawing.save();
+        drawing.fillStyle = "#fff";
+        for (const bounds of boundsList) {
+          drawing.fillRect(x + bounds.left, y + bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        }
+        drawing.restore();
+      }
+
       // The original's printed stroke can extend past its registered rectangle.
       const excluded = masks.map(mask => cropBounds(mask, padX, padY)).filter(Boolean);
-      drawing.save();
-      drawing.fillStyle = "#fff";
-      for (const bounds of excluded) {
-        drawing.fillRect(x + bounds.left, y + bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
-      }
-      drawing.restore();
+      erase(excluded);
 
       // A partly overlapping small question must not erase content from one already inside the major crop.
       for (const bounds of preserve.map(part => cropBounds(part)).filter(Boolean)) {
@@ -1005,6 +1035,7 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
         drawing.drawImage(crop, bounds.left * crop.width / w, bounds.top * crop.height / h,
           width * crop.width / w, height * crop.height / h, x + bounds.left, y + bounds.top, width, height);
       }
+      erase(relocatedAnswers.map(answer => cropBounds(answer, padX, padY)).filter(Boolean));
     } finally {
       crop.width = 1;
       crop.height = 1;
@@ -1040,31 +1071,51 @@ async function drawRedo(ctx, drawing, canvas, descriptor, template, warnings) {
       const {problem, x, y, w, labelWidth = w, rateLines = [], answerOutlines = [], answerCrops = [],
         subquestionCrops = []} = placement;
       const labelY = y - redoLabelHeight - redoRateLineHeight * rateLines.length;
-      drawing.font = "600 3.35px " + printFont;
-      drawing.fillText(problem.label || "問題", x, labelY, labelWidth);
-      drawing.font = "3.1px " + printFont;
-      rateLines.forEach((line, index) =>
-        drawing.fillText(line, x, labelY + redoLabelHeight + index * redoRateLineHeight, labelWidth));
-
-      await drawOriginalCrop(problem, placement);
-      for (const outline of answerOutlines) drawing.strokeRect(outline.x, outline.y, outline.w, outline.h);
-      for (const small of subquestionCrops) {
-        drawing.font = "600 3.1px " + printFont;
-        drawing.fillText(small.label, small.x, small.y - redoLabelHeight, small.w);
-        await drawOriginalCrop(small.region, small);
-        for (const outline of small.answerOutlines) {
-          drawing.strokeRect(small.x + outline.x, small.y + outline.y, outline.w, outline.h);
+      const scale = placement.scale ?? 1;
+      drawing.save();
+      try {
+        if (scale < 1) {
+          drawing.translate(x, labelY);
+          drawing.scale(scale, scale);
+          drawing.translate(-x, -labelY);
+          drawing.lineWidth /= scale;
         }
-      }
-      for (const answer of answerCrops) {
-        await drawOriginalCrop(answer.region, answer);
-        drawing.strokeRect(answer.x, answer.y, answer.w, answer.h);
+        drawing.font = "600 3.35px " + printFont;
+        drawing.fillText(problem.label || "問題", x, labelY, labelWidth);
+        drawing.font = "3.1px " + printFont;
+        rateLines.forEach((line, index) =>
+          drawing.fillText(line, x, labelY + redoLabelHeight + index * redoRateLineHeight, labelWidth));
+
+        await drawOriginalCrop(problem, placement);
+        for (const outline of answerOutlines) drawing.strokeRect(outline.x, outline.y, outline.w, outline.h);
+        for (const small of subquestionCrops) {
+          drawing.font = "600 3.1px " + printFont;
+          drawing.fillText(small.label, small.x, small.y - redoLabelHeight, small.w);
+          await drawOriginalCrop(small.region, small);
+          for (const outline of small.answerOutlines) {
+            drawing.strokeRect(small.x + outline.x, small.y + outline.y, outline.w, outline.h);
+          }
+        }
+        for (const answer of answerCrops) {
+          await drawOriginalCrop(answer.region, answer);
+          drawing.strokeRect(answer.x, answer.y, answer.w, answer.h);
+        }
+      } finally {
+        drawing.restore();
       }
     }
   } finally {
     drawing.restore();
   }
-  if (redo.omitted) warnings.push("解き直しの裏面に収まりきらない問題が " + redo.omitted + " 問あります。");
+  if (redo.oversized?.length) {
+    warnings.push(redo.oversized.join("・") + "は単独でも原寸では裏面1ページに収まりません。"
+      + "「原寸で収まらない大問を縮小して載せる」を選ぶか、用紙サイズ・向きを変えてください。");
+  }
+  if (redo.noSpace?.length) {
+    warnings.push(redo.noSpace.join("・") + "は裏面の残りのスペースに収まりません。"
+      + "ほかの大問を対象から外すか、用紙サイズ・向きを変えてください。");
+  }
+  if (redo.reduced?.length) warnings.push(redo.reduced.join("・") + "は裏面に収まるよう縮小しました。");
   if (redo.missing) warnings.push("小問の問題範囲が未登録の設問が " + redo.missing + " 問あります。登録済みの範囲で解き直しを作成しました。");
 }
 
@@ -1316,11 +1367,19 @@ export function renderIndividual(ctx, sessionId) {
     el("div", {class: "toolbar"},
       action("全大問を選択", () => selectRedoSections(true)),
       action("全大問を解除", () => selectRedoSections(false))),
+    checkChoice("原寸で収まらない大問を縮小して載せる", false, value => {
+      options.redoFitOversized = value;
+      refresh(null, true);
+    }, {"data-alpha-redo-fit": ""}),
+    checkChoice("△の小問も解き直しに含める", false, value => {
+      options.redoIncludePartial = value;
+      refresh(null, true);
+    }, {"data-alpha-redo-partial": ""}),
     field("解き直しの正答率の範囲", redoScope),
     backStatistic("クラス平均を載せる", "class-average", "redoClassAverage"),
     backStatistic("学年平均を載せる", "grade-average", "redoGradeAverage"),
     backStatistic("掲載する小問の正答率を載せる", "correct-rate", "redoCorrectRate"));
-  const redoHint = el("p", {class: "muted"}, "両面で出力します。解き直しは原寸で裏面1ページに収まる分を掲載します。");
+  const redoHint = el("p", {class: "muted"}, "両面で出力します。解き直しは裏面1ページに収まる分を掲載します。");
   const practiceChoice = checkChoice("漢字練習を裏面に付ける", false, value => {
     options.practice = value;
     refresh(null, value);
