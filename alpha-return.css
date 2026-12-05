@@ -25,6 +25,25 @@
   font-size: 1rem;
 }
 
+.return-option-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+}
+
+.return-option-buttons button {
+  min-width: 2.6rem;
+  padding: .45rem .58rem;
+  overflow-wrap: anywhere;
+}
+
+.return-option-buttons button[aria-pressed=true] {
+  background: var(--accent);
+  border-color: var(--accent-dark);
+  color: #193553;
+  font-weight: 650;
+}
+
 .return-choice {
   display: flex;
   align-items: flex-start;

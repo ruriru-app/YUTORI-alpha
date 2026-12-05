@@ -451,7 +451,7 @@ test("redo fixes the return to B4 with a paired blank back for an all-correct st
     })),
   };
   const active = {...session, template: registered, cohorts: [{...cohort, rows: [zero, full]}]};
-  const plan = makeReturnPlan(active, {layout: "redo", paper: "A4", orientation: "landscape", practice: true});
+  const plan = makeReturnPlan(active, {layout: "redo", paper: "A5", orientation: "landscape", practice: true});
   assert.deepEqual(plan.map(({kind, row, pages, widthMm, heightMm}) => [kind, row.studentId, pages, widthMm, heightMm]), [
     ["test", "a2", [0, 1], 364, 257], ["redo", "a2", [], 364, 257],
     ["test", "b1", [0, 1], 364, 257], ["blank", "b1", [], 364, 257],
@@ -847,4 +847,69 @@ test("printed mark ink fills answer height, with aspect ratio and opacity preser
     if (before.document === undefined) delete globalThis.document; else globalThis.document = before.document;
     if (before.Image === undefined) delete globalThis.Image; else globalThis.Image = before.Image;
   }
+});
+
+test("redo section choices match the registration numbers and omit unusable sections", async () => {
+  const {redoSectionChoices} = await moduleUnderTest();
+  const pages = [paper(257, 364), paper(257, 364)];
+  const reachable = {x:.1, y:.2, w:.25, h:.1};
+  const redoProblems = [
+    {id:"back", page:1, label:"裏の問1", ...reachable},
+    {id:"missing", page:0, label:"旧データ"},
+    {id:"front", page:0, label:"表の問2", ...reachable},
+    {id:"no-links", page:1, label:"裏の問2", ...reachable},
+  ];
+  const regions = [
+    {id:"f", page:0, kind:"answer", redoProblemId:"front", ...reachable},
+    {id:"b", page:1, kind:"answer", redoProblemId:"back", ...reachable},
+    {id:"m", page:0, kind:"answer", redoProblemId:"missing", ...reachable},
+    {id:"s", page:1, kind:"score", redoProblemId:"no-links", ...reachable},
+  ];
+  const registered = {pages, regions, redoProblems};
+  assert.deepEqual(redoSectionChoices(registered), [
+    {id:"front", label:"表の大問2"},
+    {id:"back", label:"裏の大問3"},
+  ]);
+  assert.deepEqual(redoSectionChoices({pages, regions}), []);
+  assert.deepEqual(redoSectionChoices({...registered, pages:[...pages, paper(257, 364)]}), []);
+});
+
+test("selecting redo sections filters the reverse while retaining paired paper and statistics", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(257, 364), paper(257, 364)];
+  const redoProblems = [
+    {id:"back", page:1, x:.1, y:.2, w:.2, h:.1},
+    {id:"front", page:0, x:.1, y:.2, w:.2, h:.1},
+  ];
+  const regions = [
+    {id:"f", page:0, kind:"answer", points:2, redoProblemId:"front", x:.15, y:.22, w:.1, h:.04},
+    {id:"b", page:1, kind:"answer", points:3, redoProblemId:"back", x:.15, y:.22, w:.1, h:.04},
+  ];
+  const row = makeRow("pupil", {f:"ng", b:"ng"}, {pages});
+  const academicTest = {template:{pages, redoProblems, regions}, cohorts:[{classId:"group", name:"1組", rows:[row]}]};
+  const options = {layout:"redo", redoPaper:"A4"};
+  const selected = makeReturnPlan(academicTest, {...options, redoSectionIds:["back", "removed"]});
+  const outputIds = plan => plan[1].redo.placements.map(({problem}) => problem.id);
+  assert.deepEqual(outputIds(selected), ["back"]);
+  assert.deepEqual(selected.map(({kind, side, pages, widthMm, heightMm}) =>
+    [kind, side, pages, widthMm, heightMm]), [
+    ["test", 1, [0, 1], 210, 297], ["redo", 2, [], 210, 297],
+  ]);
+  assert.deepEqual(outputIds(makeReturnPlan(academicTest, options)), ["front", "back"]);
+  assert.deepEqual(outputIds(makeReturnPlan(academicTest, {...options, redoSectionIds:null})), ["front", "back"]);
+  assert.deepEqual(outputIds(makeReturnPlan(academicTest, {...options, redoSectionIds:new Set(["front"])})), ["front"]);
+
+  const empty = makeReturnPlan(academicTest, {...options, redoSectionIds:[]});
+  assert.deepEqual(empty.map(({kind, side, pages}) => [kind, side, pages]), [["test", 1, [0, 1]], ["blank", 2, []]]);
+  assert.deepEqual(outputIds(empty), []);
+  const dimensions = plan => [plan[0].widthMm, plan[0].heightMm];
+  assert.deepEqual(dimensions(makeReturnPlan(academicTest, {layout:"redo", paper:"A4"})), [210, 297]);
+  assert.deepEqual(dimensions(makeReturnPlan(academicTest, {layout:"redo", paper:"A3"})), [297, 420]);
+  assert.deepEqual(dimensions(makeReturnPlan(academicTest, {layout:"redo", paper:"B5", orientation:"landscape"})), [257, 182]);
+  assert.deepEqual(dimensions(makeReturnPlan(academicTest, {layout:"redo", paper:"A3", redoPaper:"A4"})), [210, 297]);
+
+  const averagesOnly = makeReturnPlan(academicTest, {...options, redoSectionIds:[], redoClassAverage:true});
+  assert.equal(averagesOnly[1].kind, "redo");
+  assert.deepEqual(outputIds(averagesOnly), []);
+  assert.match(averagesOnly[1].redo.averages[0], /クラス平均.*合計 0点/);
 });

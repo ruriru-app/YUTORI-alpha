@@ -13,7 +13,33 @@ const paperSizes = {
   B5: [182, 257],
   A5: [148, 210],
 };
+const returnPapers = ["A3", "B4", "A4", "B5"];
 const resultMarks = new Set(["ok", "ng", "partial"]);
+
+function suggestedPaperSettings(pages, layout) {
+  const {mmWidth, mmHeight} = pageSize(pages[0]);
+  const originalOrientation = mmWidth > mmHeight ? "landscape" : "portrait";
+  if (layout === "redo") return {paper: "B4", orientation: originalOrientation};
+  if (layout === "two-up" && pages.length > 1) {
+    const images = pages.slice(0, 2).map(page => {
+      const {mmWidth, mmHeight} = pageSize(page);
+      return {width: mmWidth, height: mmHeight};
+    });
+    const [short, long] = paperSizes.A4;
+    const areaOn = (width, height) => pagePlacements(width, height, images)
+      .reduce((area, placement) => area + placement.w * placement.h, 0);
+    const difference = areaOn(long, short) - areaOn(short, long);
+    return {paper: "A4", orientation: Math.abs(difference) < 1 ? originalOrientation
+      : difference > 0 ? "landscape" : "portrait"};
+  }
+  const short = Math.min(mmWidth, mmHeight);
+  const long = Math.max(mmWidth, mmHeight);
+  const paper = returnPapers.find(size => {
+    const [width, height] = paperSizes[size];
+    return Math.abs(short - width) <= width * .04 && Math.abs(long - height) <= height * .04;
+  }) ?? "A4";
+  return {paper, orientation: originalOrientation};
+}
 
 function resolvePaperSize(sourcePage, options) {
   let {mmWidth: widthMm, mmHeight: heightMm} = pageSize(sourcePage);
@@ -56,6 +82,8 @@ export function practiceItems(template, row, {includePartial = false, selectedId
 }
 
 function redoProblemsFor(template) {
+  const pages = template?.pages ?? [];
+  if (!pages.length || pages.length > 2) return [];
   const linked = new Map();
   for (const question of questionRegions(template)) {
     const id = question.redoProblemId;
@@ -63,12 +91,21 @@ function redoProblemsFor(template) {
     if (!linked.has(id)) linked.set(id, []);
     linked.get(id).push(question);
   }
-  return (template.redoProblems ?? []).flatMap(problem => {
-    if (!validPageRect(template.pages, problem)) return [];
+  const registered = (template.redoProblems ?? [])
+    .filter(problem => Number.isInteger(problem?.page) && pages[problem.page])
+    .sort((left, right) => left.page - right.page);
+  return registered.flatMap((problem, index) => {
     const questions = linked.get(problem.id);
-    if (!questions) return [];
-    return [{problem, questions}];
-  }).sort((left, right) => left.problem.page - right.problem.page);
+    return questions && validPageRect(pages, problem)
+      ? [{problem, questions, number: index + 1}] : [];
+  });
+}
+
+export function redoSectionChoices(template) {
+  return redoProblemsFor(template).map(({problem, number}) => ({
+    id: problem.id,
+    label: (problem.page === 0 ? "表" : "裏") + "の大問" + number,
+  }));
 }
 
 function assessmentRows(session, cohort, scope) {
@@ -298,11 +335,14 @@ function redoLayout(widthMm, heightMm, sourcePages, problems) {
 export function makeReturnPlan(session, options = {}) {
   const sourcePages = session.template?.pages ?? [];
   if (!sourcePages.length) return [];
-  const redoProblems = options.layout === "redo" && sourcePages.length <= 2 ? redoProblemsFor(session.template) : [];
-  const redo = redoProblems.length > 0;
+  const availableRedo = options.layout === "redo" ? redoProblemsFor(session.template) : [];
+  const redo = availableRedo.length > 0;
+  const selectedRedo = options.redoSectionIds == null ? null : new Set(options.redoSectionIds);
+  const redoProblems = selectedRedo ? availableRedo.filter(({problem}) => selectedRedo.has(problem.id)) : availableRedo;
   const practice = !redo && Boolean(options.practice) && sourcePages.length <= 2;
   const groupSize = redo || practice || options.layout === "two-up" ? 2 : 1;
-  const pageOptions = redo ? {...options, paper: options.redoPaper === "A4" ? "A4" : "B4"} : options;
+  const redoPaper = options.redoPaper ?? options.paper;
+  const pageOptions = redo ? {...options, paper: returnPapers.includes(redoPaper) ? redoPaper : "B4"} : options;
   const rankedByClass = new Map();
   const groups = [];
   for (let start = 0; start < sourcePages.length; start += groupSize) {
@@ -1120,6 +1160,7 @@ function snapshotOptions(options, session) {
   const stats = new Map();
   const captured = {
     ...options,
+    redoSectionIds: [...options.redoSectionIds],
     studentKeys: new Set(options.studentKeys),
     modelQuestionIds: new Set(options.modelQuestionIds),
     excludedPracticeByStudent: new Map([...options.excludedPracticeByStudent].map(([key, ids]) => [key, new Set(ids)])),
@@ -1166,10 +1207,13 @@ export function renderIndividual(ctx, sessionId) {
   const modelQuestions = questionRegions(template).filter(question => String(question.answer ?? "").trim());
   const modelRegions = (template.regions ?? []).filter(region => region.kind === "model");
   const statsRegions = (template.regions ?? []).filter(region => region.kind === "stats");
-  const canRedo = template.pages.length <= 2 && redoProblemsFor(template).length > 0;
+  const redoSections = redoSectionChoices(template);
+  const canRedo = redoSections.length > 0;
+  const paperSettings = new Map([["duplex", suggestedPaperSettings(template.pages, "duplex")]]);
   const classes = (session.cohorts ?? []).filter(cohort => eligible.some(student => student.cohort === cohort));
   const options = {
-    layout: "duplex", paper: "original", redoPaper: "B4", orientation: "original", statsScope: "class",
+    layout: "duplex", ...paperSettings.get("duplex"), statsScope: "class",
+    redoSectionIds: new Set(redoSections.map(section => section.id)),
     practiceDirection: "vertical", practiceModels: new Map(),
     studentKeys: new Set(eligible.map(student => student.key)),
     modelQuestionIds: new Set(modelQuestions.map(question => question.id)),
@@ -1182,7 +1226,7 @@ export function renderIndividual(ctx, sessionId) {
   const pagesByStudent = new Map();
   const studentButtons = new Map();
 
-  const studentList = el("div", {class: "return-checklist"});
+  const studentList = el("div", {class: "return-checklist", "data-alpha-return-students": ""});
   const modelList = el("div", {class: "return-checklist"},
     modelQuestions.map(question => checkChoice(
       (question.label || "設問") + "　" + question.answer, true,
@@ -1215,14 +1259,16 @@ export function renderIndividual(ctx, sessionId) {
     });
   const layoutChoices = [["duplex", "両面・原本の順番"], ["two-up", "2 in 1・片面"]];
   if (canRedo) layoutChoices.push(["redo", "解き直し付き"]);
-  const layoutChoice = selectControl(layoutChoices, value => {
-    options.layout = value;
+  const layoutChoice = buttonChoices("答案の配置", layoutChoices, "data-alpha-return-layout", value => {
+    if (options.layout === value) return;
+    if (!paperSettings.has(value)) paperSettings.set(value, suggestedPaperSettings(template.pages, value));
+    Object.assign(options, {layout: value}, paperSettings.get(value));
     refresh(null, value === "redo");
   });
-  const paperChoice = selectControl([["original", "原本と同じ"], ...Object.keys(paperSizes).map(size => [size, size])], value => {
-    options.paper = value;
-    refresh();
-  });
+  const paperChoice = buttonChoices("用紙サイズ", returnPapers.map(size => [size, size]),
+    "data-alpha-return-paper", value => changePaperSetting("paper", value));
+  const orientationChoice = buttonChoices("用紙の向き", [["portrait", "縦"], ["landscape", "横"]],
+    "data-alpha-return-orientation", value => changePaperSetting("orientation", value));
   const duplexPair = checkChoice("奇数ページの末尾に白紙を入れて児童ごとに表裏をそろえる", false, value => {
     options.pairDuplex = value;
     refresh();
@@ -1260,16 +1306,20 @@ export function renderIndividual(ctx, sessionId) {
     options.statsScope = value;
     refresh(null, true);
   });
+  const redoSectionChoice = buttonChoices("解き直しの対象とする大問",
+    redoSections.map(({id, label}) => [id, label]), "data-alpha-redo-section", id => {
+      if (!options.redoSectionIds.delete(id)) options.redoSectionIds.add(id);
+      refresh(null, true);
+    });
   const redoSettings = el("div", {class: "return-setting-details"},
+    redoSectionChoice,
+    el("div", {class: "toolbar"},
+      action("全大問を選択", () => selectRedoSections(true)),
+      action("全大問を解除", () => selectRedoSections(false))),
     field("解き直しの正答率の範囲", redoScope),
     backStatistic("クラス平均を載せる", "class-average", "redoClassAverage"),
     backStatistic("学年平均を載せる", "grade-average", "redoGradeAverage"),
     backStatistic("掲載する小問の正答率を載せる", "correct-rate", "redoCorrectRate"));
-  const normalPaper = field("用紙サイズ", paperChoice);
-  const redoPaper = field("用紙サイズ", selectControl([["B4", "B4"], ["A4", "A4"]], value => {
-    options.redoPaper = value;
-    refresh();
-  }, {"data-alpha-redo-paper": ""}));
   const redoHint = el("p", {class: "muted"}, "両面で出力します。解き直しは原寸で裏面1ページに収まる分を掲載します。");
   const practiceChoice = checkChoice("漢字練習を裏面に付ける", false, value => {
     options.practice = value;
@@ -1277,21 +1327,17 @@ export function renderIndividual(ctx, sessionId) {
   });
   const optionsForm = el("aside", {class: "panel return-settings"},
     el("section", {class: "return-setting"},
+      el("h2", {}, "用紙と面付け"),
+      template.pages.length > 1 || canRedo ? layoutChoice : null,
+      paperChoice, orientationChoice,
+      canRedo ? redoSettings : null,
+      canRedo ? redoHint : null,
+      template.pages.length > 2 ? duplexPair : null),
+    el("section", {class: "return-setting"},
       el("h2", {}, "返却する児童"),
       classes.length > 1 ? field("クラス", classChoice) : null,
       el("div", {class: "toolbar"}, action("すべて選択", () => changeAll(true)), action("すべて解除", () => changeAll(false))),
       studentList),
-    el("section", {class: "return-setting"},
-      el("h2", {}, "用紙と面付け"),
-      normalPaper, redoPaper,
-      field("用紙の向き", selectControl([["original", "原本と同じ"], ["portrait", "縦"], ["landscape", "横"]], value => {
-        options.orientation = value;
-        refresh();
-      })),
-      template.pages.length > 1 || canRedo ? field("答案の配置", layoutChoice) : null,
-      canRedo ? redoSettings : null,
-      canRedo ? redoHint : null,
-      template.pages.length > 2 ? duplexPair : null),
     el("section", {class: "return-setting"},
       el("h2", {}, "答案への印字"),
       modelChoice ? checkChoice("模範解答を載せる", false, value => {
@@ -1347,6 +1393,30 @@ export function renderIndividual(ctx, sessionId) {
       choices.map(([value, label]) => el("option", {value}, label)));
   }
 
+  function buttonChoices(label, choices, attribute, change) {
+    return el("div", {class: "field"}, el("span", {}, label),
+      el("div", {class: "return-option-buttons", role: "group", "aria-label": label},
+        choices.map(([value, text]) => action(text, () => change(value), {value, [attribute]: value}))));
+  }
+
+  function showChoiceState(control, selected, disabled = false) {
+    for (const button of control.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", selected.has(button.value));
+      button.disabled = disabled;
+    }
+  }
+
+  function changePaperSetting(key, value) {
+    options[key] = value;
+    paperSettings.get(options.layout)[key] = value;
+    refresh();
+  }
+
+  function selectRedoSections(selected) {
+    options.redoSectionIds = new Set(selected ? redoSections.map(section => section.id) : []);
+    refresh(null, true);
+  }
+
   function practiceNumber(key, min, max, step) {
     return el("input", {type: "number", min, max, step, placeholder: "自動", onchange: ({target}) => {
       if (!target.validity.valid) {
@@ -1398,10 +1468,10 @@ export function renderIndividual(ctx, sessionId) {
     const previousSide = studentPages.find(index => plan[index].side === previous?.side);
     viewIndex = settingsPage ?? previousSide ?? studentPages[0] ?? 0;
     const redoMode = options.layout === "redo";
-    layoutChoice.disabled = Boolean(options.practice);
-    normalPaper.hidden = redoMode;
-    redoPaper.hidden = !redoMode;
-    paperChoice.value = options.paper;
+    showChoiceState(layoutChoice, new Set([options.layout]), Boolean(options.practice));
+    showChoiceState(paperChoice, new Set([options.paper]));
+    showChoiceState(orientationChoice, new Set([options.orientation]));
+    showChoiceState(redoSectionChoice, options.redoSectionIds);
     redoSettings.hidden = !redoMode;
     redoHint.hidden = !redoMode;
     redoScope.value = options.statsScope;
