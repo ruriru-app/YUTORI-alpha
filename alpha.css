@@ -522,7 +522,9 @@ button.grade-paper-text-move:active {cursor:grabbing}
 }
 .alpha-grading-entry :is(.alpha-grading-catalog,.alpha-grading-new) > h1 {font-size:1.18rem}
 .alpha-grading-entry :is(.alpha-grading-catalog,.alpha-grading-new) > h1 + :is(div,section) {margin-top:0}
-.alpha-grading-catalog-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem;min-width:0}
+.alpha-grading-catalog-grid {
+  display:grid;grid-template-columns:minmax(min(17rem,38%),1fr) minmax(0,2fr);gap:.8rem;min-width:0;
+}
 @media (width > 820px) {
   .alpha-grading-catalog-grid {min-block-size:max(18rem,calc(100dvh - 17rem))}
 }
@@ -531,23 +533,41 @@ button.grade-paper-text-move:active {cursor:grabbing}
   background:var(--paper);padding:clamp(.65rem,1.25vw,.9rem);
 }
 .alpha-grading-catalog-grid h2 {font-size:1.03rem;color:var(--accent-dark)}
-.alpha-grading-catalog-filters {container:alpha-grading-filters / inline-size}
 .alpha-grading-filter-fields {
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:.65rem;margin-top:.7rem;
+  display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:.58rem;margin-top:.7rem;
 }
-.alpha-grading-filter-fields > .field {grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:.35rem}
-.alpha-grading-filter-fields > .field > span:first-child {font-size:.8rem;color:var(--accent-dark)}
+.alpha-grading-filter-fields > :is(.field,.alpha-grading-filter-row) {
+  display:grid;grid-template-columns:4.9rem minmax(0,1fr);align-items:center;gap:.4rem;min-width:0;
+}
+.alpha-grading-filter-fields > :is(.field,.alpha-grading-filter-row) > span:first-child {
+  font-size:.8rem;font-weight:650;color:var(--accent-dark);
+}
 .alpha-grading-filter-fields :is(input,select) {width:100%}
-.alpha-grading-filter-fields > .wide {grid-column:1/-1}
-@container alpha-grading-filters (max-width:22rem) {
-  .alpha-grading-filter-fields {grid-template-columns:minmax(0,1fr)}
-  .alpha-grading-filter-fields > .field {grid-template-columns:6rem minmax(0,1fr)}
+.alpha-grading-filter-options {
+  display:flex;flex-wrap:wrap;align-items:center;gap:.32rem;min-width:0;overflow-wrap:anywhere;
+}
+.alpha-grading-filter-options > span {font-size:.88rem}
+.alpha-grading-filter-options > button[aria-pressed] {
+  min-inline-size:0;max-inline-size:100%;min-height:2.05rem;padding:.26rem .49rem;border-radius:7px;
+  background:var(--paper);font-size:.8rem;line-height:1.3;overflow-wrap:anywhere;
+}
+.alpha-grading-filter-options > button[aria-pressed]:hover:not(:disabled) {background:#f1f7fe}
+.alpha-grading-filter-options > button[aria-pressed="true"] {
+  border-color:#7faada;background:var(--accent-light);color:var(--accent-dark);
 }
 .alpha-grading-catalog-results {display:flex;flex-direction:column;gap:.55rem}
-.alpha-grading-results-head {display:flex;align-items:center;justify-content:space-between;gap:.45rem}
-.alpha-grading-results-head > .badge {
+.alpha-grading-results-head,.alpha-grading-results-controls {
+  display:flex;align-items:center;flex-wrap:wrap;gap:.4rem .55rem;min-width:0;
+}
+.alpha-grading-results-head {justify-content:space-between}
+.alpha-grading-results-controls {justify-content:flex-end;margin-inline-start:auto}
+.alpha-grading-results-controls > .badge {
   flex:none;background:var(--accent-light);color:var(--accent-dark);font-variant-numeric:tabular-nums;
 }
+.alpha-grading-results-controls > .field {
+  grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:.35rem;max-inline-size:100%;
+}
+.alpha-grading-results-controls select {font-size:.85rem;min-inline-size:0}
 .alpha-grading-results-list.stack {
   gap:.62rem;min-height:0;max-height:max(16rem,calc(100dvh - 19rem));overflow:auto;
   overscroll-behavior-y:contain;scrollbar-gutter:stable;scrollbar-width:thin;padding:.15rem .28rem;
@@ -558,6 +578,7 @@ button.grade-paper-text-move:active {cursor:grabbing}
 }
 @media (max-width:820px) {
   .alpha-grading-catalog-grid {grid-template-columns:minmax(0,1fr)}
+  .alpha-grading-filter-options > button[aria-pressed] {min-height:2.35rem}
   .alpha-grading-results-list.stack {max-height:60dvh}
 }
 @media (max-width:420px) {

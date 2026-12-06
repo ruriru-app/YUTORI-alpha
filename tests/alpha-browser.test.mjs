@@ -219,14 +219,20 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.deepEqual(originalShare.assets.map(([id])=>id).toSorted(),['original1','original2']);
     await click('採点');
     await click('終了した採点を確認する');
+    await setSelect('年度','');
+    await setSelect('学期','');
     assert.equal(await evaluate("document.querySelector('.alpha-grading-entry-menu [aria-pressed=true]').textContent"),'終了した採点を確認する');
-    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.alpha-grading-catalog-filters label > span'),label=>label.textContent)"),
-      ['年度','学校','学年','学期','クラス','教科','テスト名検索','並び順']);
-    await setSelect('学校','サンプル小学校');
+    assert.deepEqual(await evaluate("Array.from(document.querySelector('.alpha-grading-filter-fields').children, row=>row.querySelector('span')?.textContent ?? row.textContent)"),
+      ['年度','学校','学年','学期','クラス','教科','テスト名検索','条件をリセット']);
+    assert.equal(await evaluate("document.querySelector('.alpha-grading-results-controls label > span').textContent"),'並び順');
+    assert.equal(await evaluate("document.querySelector('[data-grading-filter=school] .alpha-grading-filter-options').textContent"),'サンプル小学校');
+    await evaluate("const search=document.querySelector('.alpha-grading-catalog-filters input[type=search]');search.value='漢字';search.dispatchEvent(new Event('input'));");
     await click('採点を再開する');
     assert.equal(await evaluate("document.querySelectorAll('[data-alpha-grade-session]').length"),0);
     await click('終了した採点を確認する');
-    assert.equal(await evaluate("Array.from(document.querySelectorAll('.alpha-grading-catalog-filters label')).find(el=>el.querySelector('span')?.textContent==='学校').querySelector('select').value"),'サンプル小学校');
+    await setSelect('年度','');
+    await setSelect('学期','');
+    assert.equal(await evaluate("document.querySelector('.alpha-grading-catalog-filters input[type=search]').value"),'漢字');
     await click('採点を開く');
     assert.equal(await evaluate("Boolean(document.querySelector('.workspace-main .grade-tabs [aria-selected=true]') && document.querySelector('.workspace-main .grade-initial-points input') && document.querySelector('.workspace-main .grade-column-setting select') && document.querySelector('.workspace-main .grade-grid'))"),true);
     await click('結果出力');
@@ -319,6 +325,8 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await waitText('漢字まとめ');
     await click('採点');
     await click('終了した採点を確認する');
+    await setSelect('年度','');
+    await setSelect('学期','');
     assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-alpha-grade-session] time')].map(el=>el.dateTime)"),
       ['2026-12-02T03:00:00.000Z','2026-12-02T02:00:00.000Z']);
 
@@ -334,6 +342,8 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await waitText('漢字まとめ');
     await click('採点');
     await click('終了した採点を確認する');
+    await setSelect('年度','');
+    await setSelect('学期','');
     await setSelect('年度','2026');
     await evaluate("window.confirm=()=>true; document.querySelector('[data-alpha-delete-session=duplicate-session]').click();");
     await until(()=>evaluate("!document.querySelector('[data-alpha-delete-session=duplicate-session]')"),'selected assessment deleted');
@@ -358,6 +368,8 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await waitText('漢字まとめ');
     await click('採点');
     await click('終了した採点を確認する');
+    await setSelect('年度','');
+    await setSelect('学期','');
     assert.equal(await evaluate("document.querySelector('[data-alpha-grade-selected]')?.disabled"),true);
     assert.equal(await evaluate("document.querySelector('[data-alpha-late-answers=class]')?.disabled"),false);
     const absenceLayout = classId=>evaluate(`(()=>{

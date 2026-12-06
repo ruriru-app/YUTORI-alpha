@@ -274,7 +274,9 @@ const gradingModes=[
 const gradingFilters={resume:{},finished:{}};
 let gradingEntryMode='new';
 
-function renderGradingHome(ctx,{mode=gradingEntryMode,templateId}={}) {
+const defaultGradingEntryMode=()=>state.sessions.some(session=>!session.finished)?'resume':'new';
+
+function renderGradingHome(ctx,{mode=gradingEntryMode==='finished'?'finished':defaultGradingEntryMode(),templateId}={}) {
   const {root,sidebar,sidebarHeading}=ctx;
   root.classList.add('alpha-grading-entry');
   root.parentElement.classList.add('alpha-grading-entry-layout');
@@ -337,49 +339,109 @@ function queryKey(value) {
   return String(value ?? '').normalize('NFKC').toLocaleLowerCase('ja').trim();
 }
 
+function gradingYearKey(year) {
+  const value=String(year ?? '').trim();
+  if (!value) return '';
+  try {
+    return globalThis.YutoriAcademicYears.parseInput(value).key.match(/^gregorian:(\d+)$/)?.[1] ?? value;
+  } catch {
+    return value;
+  }
+}
+
+function gradingPeriod(now,terms) {
+  const month=now.getMonth();
+  const trimester=month<3?'3学期':month<8?'1学期':'2学期';
+  const semester=month>=3 && month<9?'前期':'後期';
+  const hasSemesters=terms.includes('前期') || terms.includes('後期');
+  const hasTrimesters=termOptions.slice(0,3).some(term=>terms.includes(term));
+  return hasSemesters?(hasTrimesters?[trimester,semester]:[semester]):[trimester];
+}
+
+function gradingGroup(group,sessionGrade='') {
+  const school=group.school || '';
+  const grade=String(group.grade || sessionGrade).normalize('NFKC').replace(/^(\d+)年(?:生)?$/,'$1');
+  const name=group.name || group.classId || '';
+  return {school,grade,name,key:JSON.stringify([school,grade,name])};
+}
+
 function renderGradingCatalog(root,mode,onChanged) {
   const finished=mode==='finished';
   const records=state.sessions.toReversed().filter(session=>Boolean(session.finished)===finished);
-  const groups=records.flatMap(session=>session.cohorts.map(group=>({
-    ...group,grade:group.grade || session.grade,school:group.school || '',
-  })));
-  const classes=new Map(groups.filter(group=>group.classId).map(group=>[
-    group.classId,[group.school,gradeText(group.grade),group.name].filter(Boolean).join(' / ') || group.classId,
-  ]));
-  const terms=valuesOf(records.map(session=>gradingTermLabel(session.term)));
+  const groups=[...state.classes.map(group=>gradingGroup(group)),
+    ...state.sessions.flatMap(session=>session.cohorts.map(group=>gradingGroup(group,session.grade)))];
+  const namedClasses=[...new Map(groups.filter(group=>group.name).map(group=>[group.key,group])).values()];
+  const classes=namedClasses.map(group=>[
+    group.key,namedClasses.some(other=>other!==group && other.name===group.name)?
+      [group.school,gradeText(group.grade),group.name].filter(Boolean).join(' / '):group.name,
+  ]).sort((a,b)=>sortLabels.compare(a[1],b[1]));
+  const now=new Date();
+  const year=String(globalThis.YutoriAcademicYears.fiscalYearNumber(now));
+  const savedTerms=valuesOf([...state.templates.map(template=>gradingTermLabel(template.term)),
+    ...state.sessions.map(session=>gradingTermLabel(session.term))]);
+  const termsThisYear=valuesOf([...state.templates.map(template=>gradingTermLabel(template.term)),
+    ...state.sessions.filter(session=>gradingYearKey(session.year)===year).map(session=>gradingTermLabel(session.term))]);
+  const currentTerms=gradingPeriod(now,termsThisYear.some(term=>termOptions.includes(term))?termsThisYear:savedTerms);
+  const termValues=[...termOptions,...savedTerms.filter(term=>!termOptions.includes(term))];
   const period=finished?'終了日時':'最終保存';
+  const defaults={year,term:currentTerms.length===1?currentTerms[0]:'current',school:'',grade:'',class:'',subject:'',query:'',sort:'newest'};
   const remembered=gradingFilters[mode];
-  const controls={
-    year:allOptions(records.map(session=>session.year),value=>value+'年度'),
-    school:allOptions(groups.map(group=>group.school)),
-    grade:allOptions(groups.map(group=>group.grade),gradeText),
-    term:optionsOf([['','すべて'],...[...termOptions.filter(term=>terms.includes(term)),...terms.filter(term=>!termOptions.includes(term))]
-      .map(term=>[term,term])]),
-    classId:optionsOf([['','すべて'],...[...classes].sort((a,b)=>sortLabels.compare(a[1],b[1]))]),
-    subject:allOptions(records.map(session=>session.subject || session.template.subject)),
-    query:el('input',{type:'search',placeholder:'例：分数、漢字'}),
-    sort:optionsOf([['newest',period+'の新しい順'],['oldest',period+'の古い順'],['name','テスト名順']]),
-  };
-  const labels=['年度','学校','学年','学期','クラス','教科','テスト名検索','並び順'];
-  const initial=(key)=>key==='sort'?'newest':'';
-  for (const [key,control] of Object.entries(controls)) {
-    control.value=remembered[key] ?? initial(key);
-    if (!control.value) control.value=initial(key);
-    control.addEventListener(key==='query'?'input':'change',()=>{
-      remembered[key]=control.value;
-      refresh();
-    });
+  const selected={...defaults,...remembered};
+  const nativeControls=new Map();
+  const choiceButtons=new Map();
+
+  function setChoice(key,value) {
+    selected[key]=value;
+    remembered[key]=value;
+    refresh();
   }
-  const labelFields=Object.values(controls).map((control,index)=>{
-    const label=field(labels[index],control);
-    if (index>=6) label.classList.add('wide');
-    return label;
-  });
-  const reset=button('条件をリセット',()=>{
-    for (const [key,control] of Object.entries(controls)) {
-      delete remembered[key];
-      control.value=initial(key);
+
+  function nativeField(key,label,control) {
+    nativeControls.set(key,control);
+    control.value=selected[key];
+    if (control.tagName==='SELECT' && control.selectedIndex<0) control.value=defaults[key];
+    selected[key]=control.value;
+    control.addEventListener(key==='query'?'input':'change',()=>setChoice(key,control.value));
+    return field(label,control);
+  }
+
+  function choiceRow(key,label,items) {
+    const labelId='alpha-grading-filter-'+key;
+    const options=el('div',{class:'alpha-grading-filter-options',role:'group','aria-labelledby':labelId});
+    if (items.length<=1) {
+      selected[key]='';
+      options.append(el('span',{},items[0]?.[1] || '—'));
+    } else {
+      const choices=new Map(items);
+      if (!choices.has(selected[key])) selected[key]='';
+      const buttons=items.map(([value,text])=>[value,button(text,()=>setChoice(key,selected[key]===value?'':value),{'aria-pressed':'false'})]);
+      choiceButtons.set(key,buttons);
+      options.append(...buttons.map(([,control])=>control));
     }
+    return el('div',{class:'alpha-grading-filter-row','data-grading-filter':key},el('span',{id:labelId},label),options);
+  }
+
+  const years=allOptions([year,...state.sessions.map(session=>gradingYearKey(session.year))],
+    value=>value.endsWith('年度')?value:value+'年度');
+  const terms=optionsOf([['','すべて'],...(currentTerms.length>1?[['current',currentTerms.join('・')]]:[]),
+    ...termValues.map(term=>[term,term])]);
+  const labeled=(values,format=value=>value)=>valuesOf(values).map(value=>[value,format(value)]);
+  const filters=[
+    nativeField('year','年度',years),
+    choiceRow('school','学校',labeled(groups.map(group=>group.school))),
+    choiceRow('grade','学年',labeled(groups.map(group=>group.grade),gradeText)),
+    nativeField('term','学期',terms),
+    choiceRow('class','クラス',classes),
+    choiceRow('subject','教科',labeled([...state.templates.map(template=>template.subject),
+      ...state.sessions.map(session=>session.subject || session.template.subject)])),
+    nativeField('query','テスト名検索',el('input',{type:'search',placeholder:'例：分数、漢字'})),
+  ];
+  const sortField=nativeField('sort','並び順',
+    optionsOf([['newest',period+'の新しい順'],['oldest',period+'の古い順'],['name','テスト名順']]));
+  const reset=button('条件をリセット',()=>{
+    for (const key of Object.keys(defaults)) delete remembered[key];
+    Object.assign(selected,defaults);
+    for (const [key,control] of nativeControls) control.value=defaults[key];
     refresh();
   },{class:'wide'});
   const count=el('span',{class:'badge','aria-live':'polite'});
@@ -388,18 +450,21 @@ function renderGradingCatalog(root,mode,onChanged) {
   const getDate=session=>sessionCreation(finished?session.finishedAt:session.lastSavedAt) ?? sessionCreation(session.createdAt);
 
   function refresh() {
-    const {year,school,grade,term,classId,subject,query,sort}=Object.fromEntries(
-      Object.entries(controls).map(([key,control])=>[key,control.value]));
+    for (const [key,buttons] of choiceButtons) {
+      for (const [value,control] of buttons) control.setAttribute('aria-pressed',String(selected[key]===value));
+    }
+    const {year,school,grade,term,class:classKey,subject,query,sort}=selected;
     const needle=queryKey(query);
+    const wantedTerms=term==='current'?currentTerms:[term];
     const matching=records.filter(session=>
-      (!year || String(session.year)===year) &&
-      (!term || gradingTermLabel(session.term)===term) &&
+      (!year || gradingYearKey(session.year)===year) &&
+      (!term || wantedTerms.includes(gradingTermLabel(session.term))) &&
       (!subject || (session.subject || session.template.subject)===subject) &&
       (!needle || queryKey(session.name).includes(needle)) &&
-      ((!school && !grade && !classId) || session.cohorts.some(group=>
-        (!school || group.school===school) &&
-        (!grade || String(group.grade || session.grade)===grade) &&
-        (!classId || group.classId===classId))));
+      ((!school && !grade && !classKey) || session.cohorts.some(cohort=>{
+        const group=gradingGroup(cohort,session.grade);
+        return (!school || group.school===school) && (!grade || group.grade===grade) && (!classKey || group.key===classKey);
+      })));
     if (sort==='name') matching.sort((a,b)=>sortLabels.compare(a.name,b.name));
     else {
       const dates=new Map(matching.map(session=>[session,getDate(session)?.time]));
@@ -422,10 +487,11 @@ function renderGradingCatalog(root,mode,onChanged) {
     el('div',{class:'alpha-grading-catalog-grid'},
       el('section',{class:'alpha-grading-catalog-filters','aria-labelledby':'alpha-grading-filters-title'},
         el('h2',{id:'alpha-grading-filters-title'},'絞り込み'),
-        el('div',{class:'alpha-grading-filter-fields'},labelFields,reset)),
+        el('div',{class:'alpha-grading-filter-fields'},filters,reset)),
       el('section',{class:'alpha-grading-catalog-results','aria-labelledby':'alpha-grading-results-title'},
         el('div',{class:'alpha-grading-results-head'},
-          el('h2',{id:'alpha-grading-results-title'},finished?'終了した採点の一覧':'採点途中の一覧'),count),list))));
+          el('h2',{id:'alpha-grading-results-title'},finished?'終了した採点の一覧':'採点途中の一覧'),
+          el('div',{class:'alpha-grading-results-controls'},count,sortField)),list))));
   refresh();
 }
 
@@ -884,7 +950,7 @@ globalThis.yutoriAlphaReady=(async()=>{
   try {
     store=await openStore();
     state=store.state;
-    document.querySelectorAll('[data-route]').forEach(button=>button.addEventListener('click',()=>go(button.dataset.route,button.dataset.route==='grading'?{mode:'new'}:{})));
+    document.querySelectorAll('[data-route]').forEach(button=>button.addEventListener('click',()=>go(button.dataset.route,button.dataset.route==='grading'?{mode:defaultGradingEntryMode()}:{})));
     const backupButton=document.querySelector('[data-action="backup"]');
     backupButton.addEventListener('click',saveBackup);
     backupButton.disabled=false;
