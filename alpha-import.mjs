@@ -1,3 +1,5 @@
+import './assets/yutori-assessment-context.js';
+
 const regionKinds = [
   ['answer', '採点する解答欄'],
   ['identity', 'クラス・番号・名前'],
@@ -60,6 +62,7 @@ export function createSession(id, template, context, cohorts, createdAt = new Da
     template: structuredClone(template),
     year: context.year,
     term: context.term,
+    ...(context.termSource ? { termSource: context.termSource } : {}),
     subject: context.subject,
     grade: context.grade,
     cohorts,
@@ -481,6 +484,29 @@ export function rectBetween(first, second) {
 }
 
 export const termOptions = Object.freeze(['1学期', '2学期', '3学期', '前期', '後期']);
+
+export function gradingTermLabel(term) {
+  const label = globalThis.YutoriAssessmentContext.TERMS.find(item => item.value === term)?.label ?? term;
+  return typeof label === 'string' ? label.normalize('NFKC').trim() : '';
+}
+
+export function sessionsWithOriginalTerms(templates, sessions) {
+  const originals = new Map(templates.map(template => [template.id, gradingTermLabel(template.term)]));
+  let updated;
+  sessions.forEach((session, index) => {
+    const term = originals.get(session.template.id);
+    if (!termOptions.includes(term) || session.termSource === 'manual') return;
+    const assigned = gradingTermLabel(session.term);
+    const recorded = gradingTermLabel(session.template.term);
+    // Older records had no source marker. An unset original started at 1学期.
+    const inherits = session.termSource === 'original' || !assigned || assigned === (recorded || termOptions[0]);
+    if (!inherits || (assigned === term && recorded === term)) return;
+    updated ??= sessions.slice();
+    updated[index] = { ...session, term, termSource: 'original', template: { ...session.template, term } };
+  });
+  return updated ?? sessions;
+}
+
 const regionLabel = (region) => region.label || regionKinds.find(([kind]) => kind === region.kind)?.[1] || '範囲';
 const formatMm = (number) => Number(Number(number).toFixed(1));
 const withPreview = (ctx, page, options, host, label) => {
@@ -1361,13 +1387,22 @@ export function renderTemplate(ctx, id) {
       busy = true;
       save.disabled = true;
       const previous = ctx.state.templates;
-      ctx.state.templates = current ? previous.map((template) => template.id === id ? draft : template) : [...previous, draft];
+      const sessions = ctx.state.sessions ?? [];
+      const updated = current ? sessionsWithOriginalTerms([draft], sessions) : sessions;
       try {
-        await ctx.save();
-        ctx.message('原本を保存しました。');
+        if (updated !== sessions) {
+          const changes = new Map(sessions.flatMap((session, index) =>
+            updated[index] === session ? [] : [[session, updated[index]]]));
+          await ctx.commitSessionChanges(changes, { original: current, nextOriginal: draft });
+          ctx.message(`原本を保存し、${changes.size}件の採点記録に学期を反映しました。`);
+        } else {
+          ctx.state.templates = current ? previous.map((template) => template.id === id ? draft : template) : [...previous, draft];
+          await ctx.save();
+          ctx.message('原本を保存しました。');
+        }
         ctx.go('templates');
       } catch (error) {
-        ctx.state.templates = previous;
+        if (updated === sessions) ctx.state.templates = previous;
         ctx.message(error.message || '原本を保存できませんでした。', true);
       } finally {
         busy = false;
@@ -1379,7 +1414,7 @@ export function renderTemplate(ctx, id) {
       input(ctx, '教科', draft.subject, (control) => { draft.subject = control.value; }),
       input(ctx, '学年', draft.grade, (control) => { draft.grade = control.value; }),
       select(ctx, '学期', [['', '未設定'], ...termOptions.map((term) => [term, term])],
-        termOptions.includes(draft.term) ? draft.term : '', (term) => { draft.term = term; }));
+        termOptions.includes(gradingTermLabel(draft.term)) ? gradingTermLabel(draft.term) : '', (term) => { draft.term = term; }));
 
     const title = heading(ctx, current ? '原本を編集' : '新しい原本');
     const navigation = ctx.el('div', { class: 'toolbar' }, action(ctx, '原本一覧に戻る', () => ctx.go('templates')), save);
@@ -1851,7 +1886,9 @@ export function renderNewSession(ctx, templateId, existingSessionId, { onTemplat
       && (!firstCohort || item.school === firstCohort.school));
   const fileRows = [{ classId: available[0]?.id ?? '', files: [] }];
   let year = existing?.year ?? japaneseYear();
-  let term = existing?.term ?? (termOptions.includes(template.term) ? template.term : termOptions[0]);
+  const originalTerm = gradingTermLabel(template.term);
+  const initialTerm = termOptions.includes(originalTerm) ? originalTerm : termOptions[0];
+  let term = existing?.term ?? initialTerm;
   let busy = false;
 
   function paint() {
@@ -1873,7 +1910,8 @@ export function renderNewSession(ctx, templateId, existingSessionId, { onTemplat
         return;
       }
       const importRows = fileRows.map(({ classId, files }) => ({ schoolClass: available.find(({ id }) => id === classId), files }));
-      const context = { year: year.trim(), term, subject: template.subject, grade: firstClass?.grade || template.grade };
+      const context = { year: year.trim(), term, subject: template.subject, grade: firstClass?.grade || template.grade,
+        termSource: term === initialTerm ? 'original' : 'manual' };
       const originalCohorts = existing?.cohorts;
       const previousFinished = existing?.finished;
       const originalSessions = ctx.state.sessions;

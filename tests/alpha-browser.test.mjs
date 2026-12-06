@@ -97,7 +97,7 @@ async function classroomFixture() {
     q1:{mark:'ok',points:5},q2:{mark:'ok',points:5}}};
   const cohort={classId:'class',name:'1組',school:'サンプル小学校',grade:'6',
     rows:[alice,bob,{studentId:'s3',no:'3',name:'吉田 陸',absent:true,confirmed:false,pages:[null,null],grades:{}}]};
-  const session={id:'session',name:template.name,template,year:'2026',term:'term2',grade:'6',subject:template.subject,cohorts:[cohort],createdAt:Date.now(),finished:true};
+  const session={id:'session',name:template.name,template:{...template,term:'後期'},year:'2026',term:'後期',grade:'6',subject:template.subject,cohorts:[cohort],createdAt:Date.now(),finished:true};
   const first=await openStore();
   const stale=await openStore();
   const roster={id:'retained-class',name:'架空の1組',school:'サンプル小学校',grade:'6',students:[{id:'s1',no:'1',name:'青木 海'}]};
@@ -240,7 +240,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('テストとクラスを選択') && document.querySelector('.workspace-main').innerText.includes('CSVプレビュー')"),true);
     await click('CSVを保存');
     const csv=await evaluate("capture.find(blob=>blob.type.startsWith('text/csv')).text()");
-    assert.match(csv, /知識・技能.*思考・判断/);
+    assert.match(csv, /知識・技能 2学期.*思考・判断 2学期/);
     assert.match(csv, /"1組",1,"青木 海",0,5/);
     assert.match(csv, /"1組",3,"吉田 陸","欠席","欠席"/);
     await click('個票出力');

@@ -1,4 +1,4 @@
-import { validPageRect } from './alpha-import.mjs';
+import { sessionsWithOriginalTerms, validPageRect } from './alpha-import.mjs';
 import { normalizeRosterState } from './alpha-roster.mjs';
 
 const DB_NAME = 'yutori-alpha-local-v1';
@@ -50,6 +50,12 @@ function transactionEnd(transaction) {
   });
 }
 
+function normalizeStoredState(state) {
+  const normalized = normalizeRosterState(state);
+  const sessions = sessionsWithOriginalTerms(normalized.templates, normalized.sessions);
+  return sessions === normalized.sessions ? normalized : { ...normalized, sessions };
+}
+
 export async function openStore() {
   const opening=indexedDB.open(DB_NAME,1);
   opening.onupgradeneeded=() => {
@@ -66,7 +72,7 @@ export async function openStore() {
   let revision=metadata?.revision || 0;
   let writes=Promise.resolve();
   return {
-    state:metadata?normalizeRosterState(joinImages(metadata.data || metadata,known)):EMPTY(),
+    state:metadata?normalizeStoredState(joinImages(metadata.data || metadata,known)):EMPTY(),
     save(state) {
       const next=splitImages(state);
       const pending=writes.catch(() => {}).then(async () => {
@@ -122,7 +128,7 @@ export function restoreBackup(text) {
     throw new Error('YUTORIαのバックアップを選んでください。');
   }
   splitImages(state);
-  return normalizeRosterState(state);
+  return normalizeStoredState(state);
 }
 
 const shareFormatError = 'YUTORIαの原本共有ファイルを選んでください。';

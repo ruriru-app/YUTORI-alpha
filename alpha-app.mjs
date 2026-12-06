@@ -3,7 +3,7 @@ import * as media from './alpha-media.mjs';
 import {openStore,createBackup,restoreBackup,createTemplateShare,readTemplateShare} from './alpha-store.mjs';
 import {groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
 import {formatRoster,parseRoster,preserveRosterReading,updateRosterReadings} from './alpha-roster.mjs';
-import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows,termOptions} from './alpha-import.mjs';
+import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows,termOptions,gradingTermLabel} from './alpha-import.mjs';
 import {renderGrade,questionRegions,studentResult,gradingProgress} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
 import {renderScoreScopeSettings} from './alpha-score-settings.mjs';
@@ -328,11 +328,6 @@ function renderGradingHome(ctx,{mode=gradingEntryMode==='finished'?'finished':de
     }
   }
   showMode(mode);
-}
-
-function gradingTermLabel(term) {
-  const label=globalThis.YutoriAssessmentContext.TERMS.find(item=>item.value===term)?.label ?? term;
-  return typeof label==='string'?label.normalize('NFKC'):'';
 }
 
 function queryKey(value) {

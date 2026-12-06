@@ -84,6 +84,31 @@ test('backup preserves a shared original PDF once alongside rendered pages', asy
   assert.deepEqual(restoreBackup(file),state);
 });
 
+test('restoring a backup applies the original term to linked default terms while preserving manual terms and scores', async () => {
+  const { createBackup, restoreBackup } = await import('../alpha-store.mjs');
+  const page = { id: 'term-paper', width: 50, height: 50, dataUrl: 'data:image/jpeg;base64,YQ==' };
+  const original = { id: 'term-original', name: '架空のテスト', term: '2学期', pages: [page], regions: [] };
+  const unrelatedOriginal = { ...original, id: 'different-original', term: '' };
+  const grades = { q1: { mark: 'partial', points: 5, notes: [{ kind: 'text', text: '確認済み' }] } };
+  const cohort = { classId:'sample', rows: [{ studentId: 'fictional-one', pages: [page], grades }] };
+  const snapshot = { ...original, term: '' };
+  const record = { id: 'legacy', template: snapshot, term: 'term1', finished: true, finishedAt: 12, cohorts: [cohort] };
+  const state = { templates: [original, unrelatedOriginal], classes: [], sessions: [
+    record,
+    { ...record, id: 'legacy-override', term: '3学期' },
+    { ...record, id: 'manual-override', termSource: 'manual' },
+    { ...record, id: 'previous-original', term: '前期', template: { ...snapshot, term: '前期' } },
+    { ...record, id: 'unrelated', template: unrelatedOriginal },
+  ] };
+  const restored = restoreBackup(createBackup(state));
+  assert.deepEqual(restored.sessions.map(session => session.term), ['2学期', '3学期', 'term1', '2学期', 'term1']);
+  assert.equal(restored.sessions[0].template.term, '2学期');
+  assert.equal(restored.sessions[0].finished, true);
+  assert.equal(restored.sessions[0].finishedAt, 12);
+  assert.deepEqual(restored.sessions[0].cohorts[0].rows[0].grades, grades);
+  assert.deepEqual(restoreBackup(createBackup(restored)), restored);
+});
+
 test('original sharing round-trips one portable original and teacher model without grading or roster data', async () => {
   const { createTemplateShare, readTemplateShare, splitImages } = await import('../alpha-store.mjs');
   const sourcePdf = { id: 'original-pdf', name: '原本.pdf', dataUrl: 'data:application/pdf;base64,JSVQREY=' };
