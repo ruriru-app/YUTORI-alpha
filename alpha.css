@@ -101,7 +101,7 @@ img,canvas {max-width:100%}
 .template-card {display:grid;gap:.65rem;align-content:start;border-top:4px solid var(--accent)}
 .template-card h2 {overflow-wrap:anywhere}
 .toolbar {display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0}
-.grade-session-card {gap:.65rem;padding:clamp(.68rem,1.35vw,.95rem)}
+.grade-session-card {gap:.65rem;padding:clamp(.68rem,1.35vw,.95rem);container:grade-session-card / inline-size}
 .grade-session-card-head {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:.45rem .65rem;min-width:0;
 }
@@ -124,6 +124,12 @@ img,canvas {max-width:100%}
 }
 .grade-absence-list > li {max-inline-size:100%;overflow-wrap:anywhere}
 .grade-session-card-foot {display:flex;justify-content:flex-end}
+@container grade-session-card (max-width:24rem) {
+  .grade-session-class-line,.grade-session-class-summary,.grade-session-class-actions {gap:.25rem}
+  .grade-session-class-summary .grade-class-choice {gap:.25rem;font-size:.82rem}
+  .grade-session-class-summary > .badge {font-size:.75rem;padding:.12rem .3rem}
+  .grade-session-class-actions > button {min-height:2.14rem;padding:.28rem .36rem;font-size:.78rem}
+}
 .split {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(255px,1fr);align-items:start;gap:1rem}
 .fields {display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
 .field {display:grid;align-content:start;gap:.34rem;min-width:0}
