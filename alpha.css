@@ -105,7 +105,7 @@ img,canvas {max-width:100%}
 .grade-session-card-head {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:.45rem .65rem;min-width:0;
 }
-.grade-session-card-head > button {justify-self:end;white-space:nowrap}
+.grade-session-card-head > button {justify-self:end}
 .grade-session-card-info > :is(h2,time) {min-width:0;overflow-wrap:anywhere}
 .grade-session-card-actions {gap:.38rem .48rem}
 .grade-session-class {display:grid;gap:.27rem;min-width:0}
@@ -117,7 +117,7 @@ img,canvas {max-width:100%}
 .grade-class-choice {display:inline-flex;align-items:center;gap:.4rem;min-width:0;min-height:2.3rem;cursor:pointer}
 .grade-class-choice > input {flex:none;inline-size:1.1rem;block-size:1.1rem;margin:0;accent-color:var(--accent-dark)}
 .grade-class-choice > strong {min-width:0;overflow-wrap:anywhere}
-.grade-session-class-actions > button {padding:.34rem .54rem;font-size:.85rem;white-space:nowrap}
+.grade-session-card button {padding:.34rem .54rem;font-size:.85rem;white-space:nowrap}
 .grade-absence-list {
   display:flex;flex-wrap:wrap;gap:.12rem .75rem;margin:0;padding:0 .12rem;min-width:0;
   list-style:none;font-size:.82rem;line-height:1.4;color:var(--muted);
@@ -128,7 +128,7 @@ img,canvas {max-width:100%}
   .grade-session-class-line,.grade-session-class-summary,.grade-session-class-actions {gap:.25rem}
   .grade-session-class-summary .grade-class-choice {gap:.25rem;font-size:.82rem}
   .grade-session-class-summary > .badge {font-size:.75rem;padding:.12rem .3rem}
-  .grade-session-class-actions > button {min-height:2.14rem;padding:.28rem .36rem;font-size:.78rem}
+  .grade-session-card button {min-height:2.14rem;padding:.28rem .36rem;font-size:.78rem}
 }
 .split {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(255px,1fr);align-items:start;gap:1rem}
 .fields {display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
@@ -258,6 +258,96 @@ button.grade-tab[data-complete="true"]:not([aria-selected="true"]) {border-color
   line-height:1;
   pointer-events:none;
 }
+/* Grade results overview */
+.grade-tab.grade-results-tab {padding-inline:.65rem;white-space:nowrap}
+.grade-results {
+  display:grid;gap:.62rem;min-width:0;max-width:100%;
+  container:alpha-grade-results / inline-size;
+}
+.grade-results-summary {
+  display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.3rem .8rem;
+  padding:.6rem .75rem;border:1px solid var(--line);border-radius:9px;background:var(--paper);
+}
+.grade-results-summary :is(h1,h2,h3) {min-width:0;color:var(--accent-dark);font-size:1.05rem;overflow-wrap:anywhere}
+.grade-results-meta {display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .6rem;color:var(--muted);font-size:.84rem}
+.grade-results-controls {display:grid;gap:.62rem;min-width:0}
+.grade-results-controls h3 {font-size:.9rem;color:var(--accent-dark)}
+.grade-results-controls select {width:100%}
+
+.grade-results-table-wrap {
+  position:relative;isolation:isolate;width:100%;min-width:0;max-width:100%;
+  max-height:max(14rem,calc(100dvh - var(--grade-page-header,4.5rem) - var(--grade-sticky-height,4rem) - 7rem));
+  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  border:1px solid var(--line);border-radius:9px;background:var(--paper);
+}
+.grade-results-table-wrap:focus-visible {outline-offset:2px}
+.grade-results-table {
+  --grade-results-number-width:3.25rem;
+  --grade-results-name-width:9.25rem;
+  --grade-results-score-width:4.8rem;
+  width:max-content;border-collapse:separate;border-spacing:0;font-size:.85rem;
+}
+.grade-results-table :is(th,td) {
+  padding:.35rem .48rem;border-inline-end:1px solid var(--line);
+  background:var(--grade-results-row-bg,var(--paper));white-space:nowrap;
+}
+.grade-results-table :is(th,td):last-child {border-inline-end:0}
+.grade-results-table tbody tr:nth-child(even) {--grade-results-row-bg:#f6faff}
+.grade-results-table thead th {
+  position:sticky;inset-block-start:0;z-index:2;
+  background:#e8f3ff;color:var(--accent-dark);text-align:center;
+}
+.grade-results-table .grade-results-number {
+  position:sticky;inset-inline-start:0;z-index:1;
+  width:var(--grade-results-number-width);
+  min-width:var(--grade-results-number-width);max-width:var(--grade-results-number-width);
+  text-align:center;font-variant-numeric:tabular-nums;
+}
+.grade-results-table .grade-results-name {
+  width:var(--grade-results-name-width);
+  min-width:var(--grade-results-name-width);max-width:var(--grade-results-name-width);
+  white-space:normal;overflow-wrap:anywhere;text-align:start;
+}
+.grade-results-table .grade-results-score {
+  width:var(--grade-results-score-width);
+  min-width:var(--grade-results-score-width);max-width:var(--grade-results-score-width);
+  white-space:normal;overflow-wrap:anywhere;color:var(--accent-dark);font-weight:750;
+  text-align:end;font-variant-numeric:tabular-nums;
+}
+.grade-results-table thead .grade-results-number {z-index:3}
+.grade-results-table thead .grade-results-score {text-align:center}
+.grade-results-table .grade-results-criterion {
+  min-width:5.25rem;max-width:10rem;white-space:normal;overflow-wrap:anywhere;text-align:center;
+}
+.grade-results-table .grade-results-question {min-width:2.85rem;text-align:center}
+.grade-results-question-button {
+  display:grid;justify-items:center;gap:.05rem;min-width:2.15rem;min-height:2.45rem;padding:.2rem .38rem;
+  font-size:.86rem;font-variant-numeric:tabular-nums;
+}
+.grade-results-rate,.grade-results-rate-label {display:block;font-size:.68rem;color:var(--muted)}
+.grade-results-table tr[data-status="absent"] {color:var(--muted)}
+.grade-results-question [data-mark] {
+  display:inline-grid;place-items:center;min-width:1.58rem;min-height:1.48rem;padding:.06rem .2rem;
+  border:1px solid var(--line);border-radius:4px;font-size:.93rem;font-weight:750;line-height:1.1;
+}
+.grade-results-question [data-mark="ok"] {background:#fce8e8;border-color:#f4a6a6;color:#9b3e45}
+.grade-results-question [data-mark="ng"] {background:#e8f0fc;border-color:#a4c2f4;color:#315b96}
+.grade-results-question [data-mark="partial"] {background:#edf5e9;border-color:#b7d7a8;color:#3f6a34}
+.grade-results-state {display:block;color:var(--muted);font-size:.72rem;white-space:nowrap}
+@container alpha-grade-results (min-width:37rem) {
+  .grade-results-table :is(.grade-results-name,.grade-results-score) {position:sticky;z-index:1}
+  .grade-results-table .grade-results-name {inset-inline-start:var(--grade-results-number-width)}
+  .grade-results-table .grade-results-score {
+    inset-inline-start:calc(var(--grade-results-number-width) + var(--grade-results-name-width));
+    box-shadow:2px 0 3px rgb(38 75 112 / .12);
+  }
+  .grade-results-table thead :is(.grade-results-name,.grade-results-score) {z-index:3}
+}
+@media (max-width:825px) {
+  .grade-results-table-wrap {max-height:55dvh}
+  .grade-results-summary {padding:.5rem .6rem}
+}
+
 .grade-rubric-settings {display:flex;align-items:center;gap:.6rem;min-width:0}
 .grade-full-points,.grade-initial-points,.grade-column-setting,.grade-name-setting {display:inline-flex;align-items:center;gap:.28rem;font-size:.85rem;white-space:nowrap}
 .grade-rubric-settings input {width:3.75rem;min-height:2.1rem;padding:.25rem .33rem;appearance:textfield;font-variant-numeric:tabular-nums}
@@ -516,27 +606,6 @@ button.grade-paper-text-move:active {cursor:grabbing}
 .alpha-grading-entry-menu p {margin:.26rem .2rem 0;font-size:.77rem;line-height:1.5;color:var(--muted)}
 
 .alpha-grading-entry {gap:.75rem}
-.alpha-grading-workflow {
-  display:grid;grid-template-columns:max-content max-content minmax(0,26rem);justify-content:start;align-items:center;gap:.45rem .65rem;
-  border:1px solid var(--line);border-radius:11px;background:var(--paper);padding:.5rem .65rem;
-}
-.alpha-grading-workflow-label {padding:.35rem .5rem;border-radius:5px;background:var(--accent-light);font-size:.76rem;font-weight:650;color:var(--accent-dark)}
-.alpha-grading-workflow > strong {font-size:.88rem;color:var(--accent-dark)}
-.alpha-grading-workflow ol {
-  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.34rem;margin:0;padding:0;list-style:none;
-}
-.alpha-grading-workflow li {
-  display:flex;align-items:center;gap:.26rem;min-width:0;min-height:2.1rem;padding:.24rem .35rem;
-  border:1px solid var(--line);border-radius:7px;background:#f5f9fd;color:var(--muted);
-  font-size:.76rem;font-weight:650;overflow-wrap:anywhere;
-}
-.alpha-grading-workflow li > span:first-child {
-  display:grid;place-items:center;flex:none;inline-size:1.2rem;block-size:1.2rem;border-radius:50%;
-  background:#e7eef6;color:var(--accent-dark);font-size:.68rem;font-weight:750;
-}
-.alpha-grading-workflow li[aria-current="step"] {border-color:#7faada;background:var(--accent-light);color:var(--accent-dark)}
-.alpha-grading-workflow li[aria-current="step"] > span:first-child {background:var(--accent-dark);color:var(--paper)}
-
 .alpha-grading-entry .alpha-grading-catalog,.alpha-grading-entry > .alpha-grading-new {
   display:grid;align-content:start;gap:.75rem;padding:clamp(.65rem,1.35vw,1rem);
 }
@@ -592,10 +661,6 @@ button.grade-paper-text-move:active {cursor:grabbing}
   gap:.62rem;min-height:0;max-height:max(16rem,calc(100dvh - 19rem));overflow:auto;
   overscroll-behavior-y:contain;scrollbar-gutter:stable;scrollbar-width:thin;padding:.15rem .28rem;
 }
-@media (max-width:1040px) {
-  .alpha-grading-workflow {grid-template-columns:auto minmax(0,1fr)}
-  .alpha-grading-workflow ol {grid-column:1/-1}
-}
 @media (max-width:820px) {
   .alpha-grading-catalog-grid {grid-template-columns:minmax(0,1fr)}
   .alpha-grading-filter-options > button[aria-pressed] {min-height:2.35rem}
@@ -603,7 +668,6 @@ button.grade-paper-text-move:active {cursor:grabbing}
 }
 @media (max-width:420px) {
   .alpha-grading-entry-menu {gap:.55rem}
-  .alpha-grading-workflow ol {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
 /* Floating grading palette */

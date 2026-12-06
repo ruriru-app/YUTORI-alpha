@@ -513,6 +513,29 @@ function gradeView(renderGrade, { grades = {}, save = async () => {}, active, na
     byClass: (className, tag) => root.find(node => (!tag || node.tag === tag) && node.attrs.class?.split(" ").includes(className)) };
 }
 
+test("the last grading tab opens results without saving and returns to the previous question", async () => {
+  const { renderGrade } = await import("../alpha-grading.mjs");
+  let saves = 0;
+  const { root, session, tab } = gradeView(renderGrade, {
+    active: "choice", grades: { choice: { mark: "ok", points: 2 } },
+    save: async () => { saves += 1; },
+  });
+  const answerPanel = root.find(node => node.attrs.id === "alpha-grade-answers");
+  const resultsPanel = root.find(node => node.attrs.id === "alpha-grade-results");
+  assert.ok(resultsPanel);
+  assert.equal(tab(2).attrs["aria-selected"], "true");
+  await tab(2).fire("keydown", { key: "End" });
+  assert.equal(tab("結果の確認").attrs["aria-selected"], "true");
+  assert.equal(answerPanel.hidden, true);
+  assert.equal(resultsPanel.hidden, false);
+  assert.equal(saves, 0);
+  assert.equal(session.currentQuestions.class, "choice");
+  await resultsPanel.find(node => node.tag === "button" && node.children[0] === "採点へ戻る").fire("click");
+  assert.equal(tab(2).attrs["aria-selected"], "true");
+  assert.equal(answerPanel.hidden, false);
+  assert.equal(saves, 0);
+});
+
 test("pending bulk grading locks numeric tabs and the partial default, then restores them after a failed save", async () => {
   const { renderGrade } = await import("../alpha-grading.mjs");
   let rejectSave;

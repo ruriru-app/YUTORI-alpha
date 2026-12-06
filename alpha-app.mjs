@@ -299,12 +299,7 @@ function renderGradingHome(ctx,{mode=gradingEntryMode==='finished'?'finished':de
     return control;
   });
   sidebar.append(menu);
-  root.append(el('header',{class:'alpha-grading-workflow'},
-    el('span',{class:'alpha-grading-workflow-label'},'採点'),
-    el('strong',{},'答案の読み込みと採点'),
-    el('ol',{'aria-label':'採点の進行'},['答案の読込','確認と修正','採点','結果の確認'].map((step,index)=>
-      el('li',{'aria-current':index===0?'step':null},el('span',{},index+1),step)))),
-  newPanel,catalog);
+  root.append(newPanel,catalog);
 
   function showNewForm(id) {
     renderNewSession({...ctx,root:newForm,sidebar:null},id,undefined,{

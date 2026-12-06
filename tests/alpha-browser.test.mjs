@@ -221,6 +221,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.equal(originalShare.metadata.term,'2学期');
     assert.deepEqual(originalShare.assets.map(([id])=>id).toSorted(),['original1','original2']);
     await click('採点');
+    assert.equal(await evaluate("document.querySelector('.workspace-main').innerText.includes('答案の読み込みと採点')"),false);
     await click('終了した採点を確認する');
     await setSelect('年度','');
     await setSelect('学期','');
@@ -238,6 +239,18 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.equal(await evaluate("document.querySelector('.alpha-grading-catalog-filters input[type=search]').value"),'漢字');
     await evaluate("Array.from(document.querySelectorAll('[data-alpha-class-row=class] button')).find(button=>button.textContent==='採点').click()");
     assert.equal(await evaluate("Boolean(document.querySelector('.workspace-main .grade-tabs [aria-selected=true]') && document.querySelector('.workspace-main .grade-initial-points input') && document.querySelector('.workspace-main .grade-column-setting select') && document.querySelector('.workspace-main .grade-grid'))"),true);
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('.grade-tabs [role=tab]')).at(-1).textContent"),'結果の確認');
+    await click('結果の確認');
+    await waitText('採点完了人数');
+    const shownResults=await evaluate("Array.from(document.querySelectorAll('#alpha-grade-results tbody tr'), row=>row.textContent)");
+    assert.equal(shownResults.length,3);
+    assert.match(shownResults[0],/青木 海.*×.*○/);
+    assert.match(shownResults[2],/吉田 陸.*欠席/);
+    assert.equal(await evaluate("document.querySelector('#alpha-grade-answers').hidden"),true);
+    await setSelect('並び順','score');
+    assert.match(await evaluate("document.querySelector('#alpha-grade-results tbody tr').textContent"),/高橋 花/);
+    await click('採点へ戻る');
+    assert.equal(await evaluate("document.querySelector('#alpha-grade-answers').hidden"),false);
     await click('結果出力');
     await waitText('CSVプレビュー');
     assert.equal(await evaluate("document.querySelector('.workspace-sidebar').innerText.includes('テストとクラスを選択') && document.querySelector('.workspace-main').innerText.includes('CSVプレビュー')"),true);
@@ -381,6 +394,12 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.deepEqual(await evaluate("Array.from(document.querySelector('.grade-session-class-actions').children,item=>item.textContent)"),
       ['確認と修正','採点','答案を追加']);
     assert.equal(await evaluate("Boolean(document.querySelector('.grade-session-card-head [data-alpha-delete-session]') && document.querySelector('.grade-session-card-foot button'))"),true);
+    const cardButtonSizes=await evaluate(`(()=>{
+      const card=document.querySelector('.grade-session-card');
+      const buttons=[...card.querySelectorAll('.grade-session-card-head button, .grade-session-card-actions button, .grade-session-class-actions button, .grade-session-card-foot button')];
+      return [...new Set(buttons.map(button=>{ const css=getComputedStyle(button); return [css.fontSize,css.padding,button.getBoundingClientRect().height].join('|'); }))];
+    })()`);
+    assert.equal(cardButtonSizes.length,1);
     const absenceLayout = classId=>evaluate(`(()=>{
       const names=document.querySelector('[data-alpha-absent-students=${classId}]');
       const line=names.previousElementSibling;

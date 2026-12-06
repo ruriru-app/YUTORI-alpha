@@ -294,6 +294,165 @@ function revealHorizontally(scroller, target) {
   else if (bounds.right > right) scroller.scrollLeft += Math.ceil(bounds.right - right);
 }
 
+function createGradeResults(el, session, initialClassId, { openQuestion, back, download, getNameStyle }) {
+  const { template, cohorts } = session;
+  const questions = questionRegions(template);
+  const usedCriteria = new Set(questions.map(question => question.criterion).filter(Boolean));
+  const criteria = [...new Set([...(template.criteria ?? []), ...usedCriteria])].filter(name => usedCriteria.has(name));
+  const numberOrder = new Intl.Collator("ja", { numeric: true });
+  const statuses = { absent: "欠席", missing: "答案未確認・不足", ungraded: "未採点", partial: "採点途中" };
+  const summary = el("section", { class: "grade-results-summary", "aria-live": "polite" });
+  const tableWrap = el("div", {
+    class: "grade-results-table-wrap", tabindex: "0", role: "region", "aria-label": "採点結果の一覧",
+  });
+  const goBack = makeButton(el, "採点へ戻る", () => { rememberScroll(); back(); });
+  const panel = el("div", {
+    id: "alpha-grade-results", class: "grade-results", role: "tabpanel",
+    "aria-labelledby": "alpha-grade-tab-results", hidden: true,
+  }, summary, tableWrap, el("div", { class: "grade-results-footer" }, goBack));
+  let scrollTop = 0;
+  let scrollLeft = 0;
+
+  function rememberScroll() {
+    if (panel.hidden) return;
+    scrollTop = tableWrap.scrollTop;
+    scrollLeft = tableWrap.scrollLeft;
+  }
+
+  tableWrap.addEventListener("scroll", rememberScroll);
+
+  function select(label, options, value) {
+    const control = el("select", { "aria-label": label },
+      ...options.map(([key, caption]) => el("option", { value: key }, caption)));
+    control.value = value || options[0]?.[0] || "";
+    control.addEventListener("change", refresh);
+    return { control, field: el("label", { class: "field" }, el("span", {}, label), control) };
+  }
+
+  const classOptions = cohorts.map(cohort => [String(cohort.classId),
+    cohorts.some(other => other !== cohort && other.name === cohort.name)
+      ? [cohort.school, cohort.name].filter(Boolean).join(" ") : cohort.name]);
+  const classSelect = select("表示クラス", classOptions,
+    classOptions.find(([id]) => id === String(initialClassId))?.[0]);
+  const sort = select("並び順", [["number", "出席番号順"], ["score", "合計点順"]]);
+  const scope = select("集計範囲", [["class", "表示クラス（正答率・平均点）"], ["grade", "同学年（正答率・平均点）"]]);
+  const controls = el("div", { class: "grade-results-controls", hidden: true },
+    el("section", { class: "panel stack" }, el("h3", {}, "表示"), classSelect.field, sort.field, scope.field),
+    download ? el("section", { class: "panel stack" }, el("h3", {}, "結果を書き出す"),
+      makeButton(el, "CSVを書き出す", exportCsv, { class: "primary" })) : null);
+
+  function markFor(row, question) {
+    if (row.absent || !row.confirmed || !row.pages?.[questionPage(question)]) return "";
+    const grade = row.grades?.[question.id];
+    return hasMark(grade) ? grade.mark : "";
+  }
+
+  const pointsShown = result => result.status === "complete" || result.status === "partial";
+  const pointText = points => Number.isInteger(points) ? points.toFixed(1) : String(points);
+  const questionNumber = index => String(index + 1).padStart(2, "0");
+  const percentage = questionMarks => {
+    const assessed = questionMarks.filter(Boolean);
+    return assessed.length ? Math.round(100 * assessed.filter(mark => mark === "ok").length / assessed.length) : 0;
+  };
+  const cohortGrade = cohort => String(cohort.grade || session.grade || "").normalize("NFKC").trim().replace(/年(生)?$/, "");
+
+  function resultsData() {
+    const position = Math.max(0, classOptions.findIndex(([id]) => id === classSelect.control.value));
+    const cohort = cohorts[position];
+    if (!cohort) return null;
+    const className = classOptions[position][1];
+    const grade = cohortGrade(cohort);
+    const acrossGrade = scope.control.value === "grade";
+    const scopeLabel = acrossGrade ? "同学年" : "表示クラス";
+    const gradeRows = acrossGrade && grade ? cohorts.filter(item => cohortGrade(item) === grade).flatMap(item => item.rows) : cohort.rows;
+    const rows = cohort.rows.map(row => ({
+      row, result: studentResult(template, row), questionMarks: questions.map(question => markFor(row, question)),
+    }));
+    const scopedResults = gradeRows === cohort.rows ? rows.map(item => item.result) : gradeRows.map(row => studentResult(template, row));
+    const completed = scopedResults.filter(result => result.status === "complete");
+    const average = completed.length ? completed.reduce((sum, result) => addPoints(sum, result.points), 0) / completed.length : 0;
+    const rates = questions.map(question => percentage(gradeRows.map(row => markFor(row, question))));
+    return { className, scopeLabel, rows, average, rates };
+  }
+
+  function head(className, ...children) {
+    return el("th", { class: "grade-results-" + className, scope: "col" }, ...children);
+  }
+
+  function cell(className, ...children) {
+    return el("td", { class: "grade-results-" + className }, ...children);
+  }
+
+  function refresh() {
+    rememberScroll();
+    const data = resultsData();
+    if (!data) return;
+    const { className, scopeLabel, rows, average, rates } = data;
+    const complete = rows.filter(({ result }) => result.status === "complete").length;
+    const absent = rows.filter(({ result }) => result.status === "absent").length;
+    summary.replaceChildren(el("h2", {}, className), el("div", { class: "grade-results-meta" },
+      el("span", {}, "人数：" + rows.length + "人"), el("span", {}, "採点完了人数：" + complete + "人"),
+      absent ? el("span", {}, "欠席：" + absent + "人") : null,
+      el("span", {}, scopeLabel + "の平均点：" + (Math.round(average * 10) / 10).toFixed(1) + "点"),
+      el("span", {}, "問題別正答率：" + scopeLabel)));
+    const heading = el("tr", {}, head("number", "番号"), head("name", "氏名"),
+      head("score", el("span", {}, "合計点"), el("small", { class: "grade-results-rate-label" }, "正答率(%)")),
+      ...criteria.map(criterion => head("criterion", criterion)),
+      ...questions.map((question, index) => {
+        const number = questionNumber(index);
+        const maximum = scoreLimit(question.points);
+        const partial = Math.min(maximum, scoreLimit(session.partial?.[question.id] ?? maximum / 2));
+        const detail = ["問題：" + (question.label || number), "模範解答：" + (question.answer || "未登録"),
+          "○配点：" + pointText(maximum), "△配点：" + pointText(partial)].join("\n");
+        const open = makeButton(el, number, () => { rememberScroll(); openQuestion(index); }, {
+          class: "grade-results-question-button", title: detail,
+          "aria-label": "設問 " + number + "（正答率 " + rates[index] + "%）を採点",
+        });
+        open.append(el("span", { class: "grade-results-rate" }, rates[index] + "%"));
+        return head("question", open);
+      }));
+    const scoreForSort = ({ result }) => pointsShown(result) ? result.points : 0;
+    const sorted = rows.toSorted((a, b) =>
+      (sort.control.value === "score" ? scoreForSort(b) - scoreForSort(a) : 0)
+      || numberOrder.compare(String(a.row.no), String(b.row.no)));
+    const body = sorted.map(({ row, result, questionMarks }) => {
+      const name = getNameStyle?.() === "kana" ? row.nameKana || row.name : row.name;
+      return el("tr", { "data-status": result.status }, cell("number", String(row.no).padStart(2, "0")),
+        el("td", { class: "grade-results-name", title: name }, name),
+        cell("score", pointsShown(result) ? pointText(result.points) : statuses[result.status],
+          result.status === "partial" ? el("small", { class: "grade-results-state" }, statuses.partial) : null),
+        ...criteria.map(criterion => cell("criterion", pointsShown(result) ? pointText(result.byCriterion[criterion].points) : "—")),
+        ...questionMarks.map(mark => cell("question", el("span", {
+          class: "grade-results-mark", "data-mark": mark || "blank", "aria-label": marks[mark]?.label ?? "未採点",
+        }, marks[mark]?.symbol ?? "—"))));
+    });
+    tableWrap.replaceChildren(el("table", { class: "grade-results-table", "aria-label": session.name + "の採点結果" },
+      el("thead", {}, heading), el("tbody", {}, ...body)));
+    tableWrap.scrollTop = scrollTop;
+    tableWrap.scrollLeft = scrollLeft;
+  }
+
+  function exportCsv() {
+    const data = resultsData();
+    if (!data) return;
+    const { className, scopeLabel, rows, rates } = data;
+    const header = ["出席番号", "氏名", "合計点", "正答率(%)", ...criteria,
+      ...questions.map((question, index) => (questionNumber(index) + " " + (question.label || "")).trim())];
+    const records = rows.map(({ row, result, questionMarks }) => [row.no, row.name,
+      pointsShown(result) ? result.points : statuses[result.status], result.status === "absent" ? "" : percentage(questionMarks),
+      ...criteria.map(criterion => pointsShown(result) ? result.byCriterion[criterion].points : ""),
+      ...questionMarks.map(mark => marks[mark]?.symbol ?? "")]);
+    const max = questions.reduce((sum, question) => addPoints(sum, scoreLimit(question.points)), 0);
+    const summaryRow = [scopeLabel + "の問題別正答率(%)", "", "満点 " + max, "", ...criteria.map(() => ""), ...rates];
+    const escapeCell = value => '"' + String(value ?? "").replaceAll('"', '""') + '"';
+    const csv = "\uFEFF" + [header, ...records, [], summaryRow].map(row => row.map(escapeCell).join(",")).join("\r\n");
+    const filename = [session.name, className, "採点結果"].filter(Boolean).join("_").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+    download(csv, filename + ".csv", "text/csv;charset=utf-8");
+  }
+
+  return { panel, controls, refresh };
+}
+
 export function renderGrade(ctx, sessionId, classId) {
   const { root, state, el, media, sidebar } = ctx;
   const session = state.sessions.find(item => item.id === sessionId);
@@ -318,6 +477,7 @@ export function renderGrade(ctx, sessionId, classId) {
   const selectedQuestions = session.currentQuestions ??= {};
   let index = Math.max(0, questions.findIndex(question => question.id === selectedQuestions[selectionKey]));
   let selectedRow = 0;
+  let showingResults = false;
   let pen = session.paletteMark === "" || Object.hasOwn(marks, session.paletteMark) ? session.paletteMark : "ok";
   let paletteBusy = false;
   let lastBulk = null;
@@ -343,21 +503,27 @@ export function renderGrade(ctx, sessionId, classId) {
       id: "alpha-grade-tab-" + (position + 1), class: "grade-tab", role: "tab",
       "aria-label": "設問 " + (position + 1), "aria-controls": "alpha-grade-answers",
     });
-    tab.addEventListener("keydown", event => {
-      if (paletteBusy || event.altKey || event.ctrlKey || event.metaKey) return;
-      const destination = {
-        ArrowLeft: (position + questions.length - 1) % questions.length,
-        ArrowRight: (position + 1) % questions.length,
-        Home: 0, End: questions.length - 1,
-      }[event.key];
-      if (destination === undefined) return;
-      event.preventDefault();
-      navigate(destination, true);
-    });
     tab.append(tabChecks[position]);
     return tab;
   });
-  const tabs = el("div", { class: "grade-tabs", role: "tablist", "aria-label": "採点する設問" }, ...tabButtons);
+  const resultIndex = questions.length;
+  const resultsTab = makeButton(el, "結果の確認", () => navigate(resultIndex, true), {
+    id: "alpha-grade-tab-results", class: "grade-tab grade-results-tab", role: "tab",
+    "aria-controls": "alpha-grade-results",
+  });
+  const allTabs = [...tabButtons, resultsTab];
+  allTabs.forEach((tab, position) => tab.addEventListener("keydown", event => {
+    if (paletteBusy || event.altKey || event.ctrlKey || event.metaKey) return;
+    const destination = {
+      ArrowLeft: (position + allTabs.length - 1) % allTabs.length,
+      ArrowRight: (position + 1) % allTabs.length,
+      Home: 0, End: resultIndex,
+    }[event.key];
+    if (destination === undefined) return;
+    event.preventDefault();
+    navigate(destination, true);
+  }));
+  const tabs = el("div", { class: "grade-tabs", role: "tablist", "aria-label": "採点する設問と結果" }, ...allTabs);
   tabButtons.forEach((_, position) => updateTabCompletion(position));
   const fullPointsField = el("label", { class: "grade-full-points" });
   const initialPoints = el("label", { class: "grade-initial-points" });
@@ -395,19 +561,23 @@ export function renderGrade(ctx, sessionId, classId) {
   });
   const answerPanel = el("div", { id: "alpha-grade-answers", role: "tabpanel" });
   const keyboardTools = questionTools ?? el("div", { class: "grade-layout" });
-  let questionToolbar = null;
-  if (questions.length) {
-    const settings = el("div", { class: "grade-question-settings" }, rubricSettings, columnsSetting, nameSetting, reset);
-    settings.addEventListener("focusin", ({ target }) => {
-      const doc = settings.ownerDocument;
-      if (doc?.defaultView?.requestAnimationFrame) {
-        doc.defaultView.requestAnimationFrame(() => {
-          if (settings.isConnected && doc.activeElement === target) revealHorizontally(settings, target);
-        });
-      } else revealHorizontally(settings, target);
-    });
-    questionToolbar = el("section", { class: "panel grade-question-toolbar" }, settings, tabs);
-  }
+  const settings = questions.length
+    ? el("div", { class: "grade-question-settings" }, rubricSettings, columnsSetting, nameSetting, reset) : null;
+  settings?.addEventListener("focusin", ({ target }) => {
+    const doc = settings.ownerDocument;
+    if (doc?.defaultView?.requestAnimationFrame) {
+      doc.defaultView.requestAnimationFrame(() => {
+        if (settings.isConnected && doc.activeElement === target) revealHorizontally(settings, target);
+      });
+    } else revealHorizontally(settings, target);
+  });
+  const questionToolbar = el("section", { class: "panel grade-question-toolbar" }, settings, tabs);
+  const results = createGradeResults(el, session, cohorts[0].classId, {
+    openQuestion: position => navigate(position, true),
+    back: () => questions.length ? navigate(index, true) : ctx.go("grading"),
+    download: ctx.download,
+    getNameStyle: () => nameStyle,
+  });
   const finish = makeButton(el, "全クラスの採点を完了", finishSession, { class: "primary" });
   const navigation = el("div", { class: "grade-actions" },
     makeButton(el, "採点一覧", () => ctx.go("grading")),
@@ -415,20 +585,28 @@ export function renderGrade(ctx, sessionId, classId) {
       () => ctx.go("assign", { sessionId, classId: cohort.classId }))),
     makeButton(el, "個票を確認", () => ctx.go("individual", { sessionId })));
   const completion = el("div", { class: "grade-actions" }, finish, remaining);
-  const header = el("section", { class: "panel grade-layout grade-session-info" },
-    el("h1", {}, `${session.name} · ${scopeName}`), summary);
+  const title = el("h1", {}, session.name + " · " + scopeName);
+  const header = el("section", { class: "panel grade-layout grade-session-info" }, title, summary);
+  const gradeNavigation = el("section", { class: "panel grade-layout", "aria-label": "採点の操作" }, navigation, completion);
+  const paletteTools = tools ? el("section", { class: "panel", "aria-label": "採点パレットの補助操作" }, tools.extra) : null;
+  const sidebarTitle = ctx.sidebarHeading?.querySelector("h2");
   if (sidebar) {
-    sidebar.replaceChildren(el("section", { class: "panel grade-layout", "aria-label": "採点の操作" }, navigation, completion));
+    sidebar.replaceChildren(gradeNavigation);
     if (questionTools) sidebar.append(questionTools);
-    if (tools) sidebar.append(el("section", { class: "panel", "aria-label": "採点パレットの補助操作" }, tools.extra));
+    if (paletteTools) sidebar.append(paletteTools);
+    sidebar.append(results.controls);
   }
   const sticky = el("div", { class: "grade-sticky" }, header, questionToolbar);
   editor.append(sticky);
-  if (!sidebar) editor.append(el("section", { class: "panel grade-layout" }, navigation, completion, tools?.extra));
+  if (!sidebar) {
+    editor.append(gradeNavigation, results.controls);
+    if (paletteTools) editor.append(paletteTools);
+  }
   if (questions.length) {
     editor.append(answerPanel);
     if (!questionTools) editor.append(keyboardTools);
   }
+  editor.append(results.panel);
   screen.append(editor);
   if (tools) screen.append(tools.palette);
   root.replaceChildren(screen);
@@ -440,7 +618,7 @@ export function renderGrade(ctx, sessionId, classId) {
     screen.style.setProperty("--grade-sticky-height", sticky.getBoundingClientRect().height + "px");
   };
   measureSticky();
-  if (tabButtons.length && browser?.ResizeObserver) {
+  if (browser?.ResizeObserver) {
     const headerResize = new browser.ResizeObserver(() => {
       if (!screen.isConnected) {
         headerResize.disconnect();
@@ -455,8 +633,9 @@ export function renderGrade(ctx, sessionId, classId) {
   }
   updateProgress();
 
+  updateVisiblePanel();
   if (questions.length) drawQuestion();
-  else editor.append(el("p", { class: "notice" }, "このテストには採点対象の設問がありません。"));
+  else navigate(resultIndex, false);
 
   async function store(options) {
     try {
@@ -623,14 +802,55 @@ export function renderGrade(ctx, sessionId, classId) {
     }
   }
 
+  function refreshTabSelection() {
+    const selected = showingResults ? resultIndex : index;
+    for (const [position, tab] of allTabs.entries()) {
+      tab.disabled = paletteBusy;
+      tab.tabIndex = position === selected ? 0 : -1;
+      tab.setAttribute("aria-selected", String(position === selected));
+    }
+  }
+
+  function updateVisiblePanel() {
+    answerPanel.hidden = showingResults;
+    results.panel.hidden = results.controls.hidden = !showingResults;
+    gradeNavigation.hidden = keyboardTools.hidden = showingResults;
+    if (settings) settings.hidden = showingResults;
+    if (paletteTools) paletteTools.hidden = showingResults;
+    if (tools) tools.palette.hidden = showingResults;
+    title.textContent = showingResults ? session.name : session.name + " · " + scopeName;
+    summary.hidden = showingResults;
+    if (sidebarTitle) {
+      const label = showingResults ? "結果確認メニュー" : "採点の操作";
+      sidebarTitle.textContent = label;
+      ctx.sidebarHeading.parentElement?.setAttribute("aria-label", label);
+    }
+    refreshTabSelection();
+  }
+
   function revealActiveTab(focus) {
-    const activeTab = tabButtons[index];
+    const activeTab = showingResults ? resultsTab : tabButtons[index];
+    if (!activeTab) return;
     if (focus) activeTab.focus({ preventScroll: true });
     revealHorizontally(tabs, activeTab);
   }
 
   function navigate(nextIndex, focus) {
-    if (paletteBusy || !questions[nextIndex]) return;
+    if (paletteBusy) return;
+    if (nextIndex === resultIndex) {
+      if (!showingResults) {
+        showingResults = true;
+        updateVisiblePanel();
+        results.refresh();
+      }
+      revealActiveTab(focus);
+      return;
+    }
+    if (!questions[nextIndex]) return;
+    if (showingResults) {
+      showingResults = false;
+      updateVisiblePanel();
+    }
     if (nextIndex === index) {
       if (focus) revealActiveTab(true);
       return;
@@ -717,11 +937,7 @@ export function renderGrade(ctx, sessionId, classId) {
     });
 
     refreshQuestionTools = () => {
-      for (const [position, tab] of tabButtons.entries()) {
-        tab.disabled = paletteBusy;
-        tab.tabIndex = position === index ? 0 : -1;
-        tab.setAttribute("aria-selected", String(position === index));
-      }
+      refreshTabSelection();
       fullPoints.disabled = paletteBusy;
       fullPoints.value = max;
       initialPartial.disabled = paletteBusy;
