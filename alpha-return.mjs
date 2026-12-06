@@ -1297,17 +1297,14 @@ export function renderIndividual(ctx, sessionId) {
   const action = (label, onclick, attrs = {}) => el("button", {type: "button", onclick, ...attrs}, label);
   const field = (label, input) => el("label", {class: "field"}, el("span", {}, label), input);
   const backToList = action("戻る", () => ctx.go("individual"), {class: "return-menu-back"});
-  const repairScores = session?.template?.regions?.some(region => region.kind === "score")
-    ? action("得点集計の修正", () => ctx.go("scoreScope", {sessionId, from: "individual"}),
-      {"data-alpha-fix-score-scope": sessionId}) : null;
-  const navigation = el("div", {class: "return-menu-navigation"}, sidebarHeading ? null : backToList, repairScores);
+  const navigation = sidebarHeading ? null : el("div", {class: "return-menu-navigation"}, backToList);
   if (sidebarHeading) sidebarHeading.prepend(backToList);
   const info = el("p", {class: "return-output-info", role: "status", hidden: true});
   const header = el("header", {class: "return-titlebar"},
     el("div", {class: "return-titlebar-heading"}, el("h1", {}, "個票出力"),
       session ? el("p", {class: "return-test-name", title: session.name}, session.name) : null),
     sidebar ? null : navigation);
-  if (sidebar) sidebar.replaceChildren(...(navigation.childElementCount ? [navigation] : []));
+  if (sidebar) sidebar.replaceChildren(...(navigation ? [navigation] : []));
   root.append(header);
   if (!session) {
     root.append(el("p", {class: "notice", role: "status"}, "採点データが見つかりません。"));

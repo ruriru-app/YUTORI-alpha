@@ -1,4 +1,5 @@
 import './assets/yutori-assessment-context.js';
+import { planOriginalScoreSettings, scoreScopePageIndex } from './alpha-score-settings.mjs';
 
 const regionKinds = [
   ['answer', '採点する解答欄'],
@@ -436,7 +437,8 @@ export function moveTemplatePage(template, from, to) {
   template.pages.splice(to, 0, page);
   for (const region of template.regions) {
     region.page = template.pages.indexOf(originalOrder[region.page]);
-    if (Number.isInteger(region.scope)) region.scope = template.pages.indexOf(originalOrder[region.scope]);
+    const scope = scoreScopePageIndex(region.scope);
+    if (scope !== null) region.scope = template.pages.indexOf(originalOrder[scope]);
   }
   for (const problem of redoProblems(template)) problem.page = template.pages.indexOf(originalOrder[problem.page]);
   orderRedoProblems(template);
@@ -676,8 +678,9 @@ function removeTemplatePage(template, pageIndex) {
   }
   for (const region of template.regions) {
     if (region.page > pageIndex) region.page -= 1;
-    if (region.scope === pageIndex) region.scope = '';
-    if (Number.isInteger(region.scope) && region.scope > pageIndex) region.scope -= 1;
+    const scope = scoreScopePageIndex(region.scope);
+    if (scope === pageIndex) region.scope = '';
+    else if (scope !== null && scope > pageIndex) region.scope = scope - 1;
     if (removedProblems.has(region.redoProblemId)) {
       delete region.redoProblemId;
       delete region.redoSubquestionId;
@@ -1388,17 +1391,20 @@ export function renderTemplate(ctx, id) {
       save.disabled = true;
       const previous = ctx.state.templates;
       const sessions = ctx.state.sessions ?? [];
-      const updated = current ? sessionsWithOriginalTerms([draft], sessions) : sessions;
+      const termsUpdated = current ? sessionsWithOriginalTerms([draft], sessions) : sessions;
+      const scorePlan = current ? planOriginalScoreSettings(current, draft, termsUpdated) : { sessions, skipped: 0 };
+      const updated = scorePlan.sessions;
+      const skipped = scorePlan.skipped ? `対応する得点欄・ページ・観点を確認できない設定が${scorePlan.skipped}件あります。` : '';
       try {
         if (updated !== sessions) {
           const changes = new Map(sessions.flatMap((session, index) =>
             updated[index] === session ? [] : [[session, updated[index]]]));
           await ctx.commitSessionChanges(changes, { original: current, nextOriginal: draft });
-          ctx.message(`原本を保存し、${changes.size}件の採点記録に学期を反映しました。`);
+          ctx.message(`原本を保存し、${changes.size}件の採点記録に反映しました。` + skipped);
         } else {
           ctx.state.templates = current ? previous.map((template) => template.id === id ? draft : template) : [...previous, draft];
           await ctx.save();
-          ctx.message('原本を保存しました。');
+          ctx.message('原本を保存しました。' + skipped);
         }
         ctx.go('templates');
       } catch (error) {

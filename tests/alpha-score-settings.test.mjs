@@ -1,98 +1,74 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { scoreForRegion } from "../alpha-return.mjs";
+import { moveTemplatePage } from "../alpha-import.mjs";
+import { planOriginalScoreSettings } from "../alpha-score-settings.mjs";
 
-test("repairing a printed total keeps the marked answers and other boxes intact", async () => {
-  const { updateSessionScoreScopes } = await import("../alpha-score-settings.mjs");
-  const front = { id: "front", kind: "answer", page: 0, points: 6, criterion: "観点1" };
-  const back = { id: "back", kind: "answer", page: 1, points: 9, criterion: "観点2" };
-  const frontTotal = { id: "front-total", kind: "score", page: 0, scope: "all", x: .8, y: .1 };
-  const backTotal = { id: "back-total", kind: "score", page: 1, scope: 1 };
-  const legacy = { id: "legacy", kind: "score", page: 1, criterion: "観点1" };
-  const statistics = { id: "stats", kind: "stats", scope: "all" };
-  const row = { confirmed: true, pages: [{ id: "scan-front" }, { id: "scan-back" }], grades: {
-    front: { mark: "ok", points: 6, notes: [{ kind: "text", text: "確認済み" }] },
-    back: { mark: "ok", points: 9 },
-  } };
-  const session = { id: "completed", finished: true, cohorts: [{ rows: [row] }],
-    template: { pages: [{}, {}], criteria: ["観点1", "観点2"], regions: [front, back, frontTotal, backTotal, legacy, statistics] } };
+const frontPage = { id: "front-page" };
+const backPage = { id: "back-page" };
+const front = { id: "front", kind: "answer", page: 0, points: 6, criterion: "観点1" };
+const back = { id: "back", kind: "answer", page: 1, points: 9, criterion: "観点2" };
+const total = { id: "total", kind: "score", page: 0, scope: "all", x: .8, y: .1 };
+const otherBox = { id: "back-total", kind: "score", page: 1, scope: 1 };
+const statistics = { id: "stats", kind: "stats", scope: "all" };
+const original = { id: "test", pages: [frontPage, backPage], regions: [front, back, total, otherBox, statistics] };
+const pupil = { confirmed: true, pages: [{ id: "scan-front" }, { id: "scan-back" }], grades: {
+  front: { mark: "ok", points: 6, notes: [{ kind: "text", text: "確認済み" }] },
+  back: { mark: "ok", points: 9 },
+} };
+const completed = { id: "completed", finished: true, finishedAt: 123, cohorts: [{ rows: [pupil] }], template: original };
+const changeTotal = (changes) => ({ ...original, regions: [front, back, { ...total, ...changes }, otherBox, statistics] });
 
-  const updated = updateSessionScoreScopes(session, new Map([
-    [2, { scope: "0", criterion: "観点1" }],
-    [3, { scope: "1" }],
-    [4, { scope: "all", criterion: "観点2" }],
-    [5, { scope: "0" }],
-  ]));
-  const boxes = updated.template.regions;
-  assert.equal(scoreForRegion(session.template, row, frontTotal).points, 15);
-  assert.equal(scoreForRegion(updated.template, row, boxes[2]).points, 6);
-  assert.equal(boxes[2].scope, 0);
-  assert.equal(boxes[2].x, frontTotal.x);
-  assert.equal(boxes[3], backTotal);
-  assert.equal(scoreForRegion(updated.template, row, boxes[4]).points, 9);
-  assert.equal(Object.hasOwn(boxes[4], "scope"), false);
-  assert.equal(boxes[5], statistics);
-  assert.equal(boxes[0], front);
-  assert.equal(boxes[1], back);
-  assert.equal(updated.cohorts, session.cohorts);
+test("editing an original's printed total updates the linked completed score without altering marked answers", () => {
+  const edited = changeTotal({ scope: 0, criterion: "観点1", x: .2 });
+  const { sessions, skipped } = planOriginalScoreSettings(original, edited, [completed]);
+  const [updated] = sessions;
+  const target = updated.template.regions[2];
+  assert.equal(skipped, 0);
+  assert.equal(scoreForRegion(completed.template, pupil, total).points, 15);
+  assert.equal(scoreForRegion(updated.template, pupil, target).points, 6);
+  assert.deepEqual(target, { ...total, scope: 0, criterion: "観点1" });
+  assert.equal(updated.template.regions[0], front);
+  assert.equal(updated.template.regions[3], otherBox);
+  assert.equal(updated.template.regions[4], statistics);
+  assert.equal(updated.cohorts, completed.cohorts);
   assert.equal(updated.finished, true);
+  assert.equal(updated.finishedAt, 123);
 });
 
-test("keeping a legacy total as all pages does not rewrite the score field", async () => {
-  const { updateSessionScoreScopes } = await import("../alpha-score-settings.mjs");
+test("scope follows the page ID when an older completed assessment has a different page order", () => {
+  const edited = structuredClone(original);
+  moveTemplatePage(edited, 0, 1);
+  edited.regions[2].scope = 1;
+  const { sessions } = planOriginalScoreSettings(original, edited, [completed]);
+  assert.equal(sessions[0].template.regions[2].scope, 0);
+  assert.equal(sessions[0].template.pages, original.pages);
+});
+
+test("reordering or equivalently writing all pages does not overwrite prior score settings", () => {
+  const scoped = changeTotal({ scope: "0" });
+  const reordered = structuredClone(scoped);
+  moveTemplatePage(reordered, 0, 1);
+  const records = [completed];
+  assert.equal(planOriginalScoreSettings(scoped, reordered, records).sessions, records);
   for (const scope of [undefined, "", "all"]) {
-    const session = { template: { pages: [{}, {}], regions: [{ kind: "score", scope }] } };
-    assert.equal(updateSessionScoreScopes(session, new Map([[0, { scope: "all", criterion: "" }]])), session);
-    assert.equal(updateSessionScoreScopes(session, new Map([[0, { scope: "5" }]])), session);
+    assert.equal(planOriginalScoreSettings(original, changeTotal({ scope }), records).sessions, records);
   }
 });
 
-test("reflecting an edited score scope updates the corresponding original page by id", async () => {
-  const { createSession } = await import("../alpha-import.mjs");
-  const { updateSessionScoreScopes, prepareOriginalScoreScopes } = await import("../alpha-score-settings.mjs");
-  const pages = [{ id: "front" }, { id: "back" }];
-  const total = { id: "total", kind: "score", page: 0, scope: "all", x: .2, criterion: "観点1" };
-  const back = { id: "back-total", kind: "score", page: 1, scope: 1 };
-  const template = { id: "test", pages, criteria: ["観点1", "観点2"], regions: [total, back] };
-  const session = { id: "graded", template };
-  const original = { ...template, pages: [...pages].reverse(), regions: [
-    { ...back, page: 0, scope: 0 }, { ...total, page: 1, x: .7, criterion: "観点2" },
-  ] };
-  const corrected = updateSessionScoreScopes(session, new Map([[0, { scope: "0" }]]));
-  const sync = prepareOriginalScoreScopes(original, template, corrected.template);
-  assert.equal(sync.changes.length, 1);
-  assert.equal(sync.skipped, 0);
-  assert.deepEqual(sync.original.regions[1], { ...original.regions[1], scope: 1 });
-  assert.equal(sync.original.regions[0], original.regions[0]);
-  assert.equal(original.regions[1].scope, "all");
-  assert.equal(template.regions[0].scope, "all");
-  assert.equal(createSession("next", sync.original, {}, []).template.regions[1].scope, 1);
+test("unrelated or ambiguous regions, pages and unavailable criteria are left untouched", () => {
+  const invalidRegion = { ...completed, template: { ...original, regions: [...original.regions, total] } };
+  const unavailable = { ...completed, template: { ...original, pages: [frontPage], regions: [front, total] } };
+  const unrelated = { ...completed, template: { ...original, id: "copy" } };
+  const records = [invalidRegion, unavailable, unrelated];
+  const result = planOriginalScoreSettings(original, changeTotal({ scope: 1, criterion: "観点2" }), records);
+  assert.equal(result.sessions, records);
+  assert.equal(result.skipped, 4);
 });
 
-test("a previously corrected record can update the original and unavailable mappings are skipped", async () => {
-  const { prepareOriginalScoreScopes } = await import("../alpha-score-settings.mjs");
-  const original = { id: "test", pages: [{ id: "front" }], criteria: ["観点1"],
-    regions: [{ id: "keep", kind: "score", scope: "all", criterion: "観点1" }, { id: "missing-page", kind: "score", scope: "all" }] };
-  const correctedBefore = { id: "test", pages: [{ id: "front" }, { id: "removed-page" }], criteria: ["観点1", "観点2"],
-    regions: [{ id: "keep", kind: "score", scope: 0, criterion: "観点1" },
-      { id: "missing-page", kind: "score", scope: 1, criterion: "観点2" },
-      { id: "removed-box", kind: "score", scope: 0 }] };
-  const plan = prepareOriginalScoreScopes(original, correctedBefore, correctedBefore);
-  assert.equal(plan.changes.length, 1);
-  assert.equal(plan.original.regions[0].scope, 0);
-  assert.equal(plan.skipped, 3);
-  assert.equal(plan.original.regions[1], original.regions[1]);
-  assert.equal(prepareOriginalScoreScopes({ ...original, id: "copy" }, correctedBefore, correctedBefore).changes.length, 0);
-});
-
-test("reflecting an edited criterion uses the current original's configured choices", async () => {
-  const { updateSessionScoreScopes, prepareOriginalScoreScopes } = await import("../alpha-score-settings.mjs");
-  const region = { id: "total", kind: "score", page: 0, scope: "all", criterion: "観点1" };
-  const template = { id: "test", pages: [{ id: "front" }], criteria: ["観点1"],
-    criterionOptions: ["観点1", "観点2"], regions: [region] };
-  const original = { ...template, regions: [{ ...region, scope: 0 }] };
-  const corrected = updateSessionScoreScopes({ template }, new Map([[0, { criterion: "観点2" }]]));
-  const result = prepareOriginalScoreScopes(original, template, corrected.template);
-  assert.deepEqual(result.original.regions[0], { ...original.regions[0], criterion: "観点2" });
-  assert.equal(result.skipped, 0);
+test("a scope and a criterion edited in the original are applied independently when only one can be mapped", () => {
+  const partial = { ...completed, template: { ...original, pages: [frontPage], regions: [front, total] } };
+  const { sessions, skipped } = planOriginalScoreSettings(original, changeTotal({ scope: 1, criterion: "観点1" }), [partial]);
+  assert.deepEqual(sessions[0].template.regions[1], { ...total, criterion: "観点1" });
+  assert.equal(skipped, 1);
 });

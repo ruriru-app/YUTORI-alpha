@@ -163,8 +163,11 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     const termField="Array.from(document.querySelectorAll('label')).find(label=>label.querySelector('span')?.textContent==='学期').querySelector('select')";
     assert.equal(await evaluate(termField+'.value'),'後期');
     await setSelect('学期','2学期');
+    await click('知識・技能 · 得点欄');
+    await setSelect('集計するページ','1');
     await click('原本を保存');
     await waitText('漢字まとめ');
+    assert.deepEqual(await evaluate("(async()=>{const {openStore}=await import('/alpha-store.mjs'); const record=(await openStore()).state.sessions[0]; const box=record.template.regions.find(region=>region.id==='score1'); return {scope:box.scope,finished:record.finished};})()"),{scope:1,finished:true});
     assert.ok((await evaluate("document.querySelector('[data-alpha-share-original=template]').closest('.template-card').innerText")).includes('2学期'));
     await evaluate("document.querySelector('[data-alpha-share-original=template]').closest('.template-card').querySelector('button.primary').click()");
     await waitText('答案PDFを読み込む');
@@ -233,7 +236,7 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await setSelect('年度','');
     await setSelect('学期','');
     assert.equal(await evaluate("document.querySelector('.alpha-grading-catalog-filters input[type=search]').value"),'漢字');
-    await click('採点を開く');
+    await evaluate("Array.from(document.querySelectorAll('[data-alpha-class-row=class] button')).find(button=>button.textContent==='採点').click()");
     assert.equal(await evaluate("Boolean(document.querySelector('.workspace-main .grade-tabs [aria-selected=true]') && document.querySelector('.workspace-main .grade-initial-points input') && document.querySelector('.workspace-main .grade-column-setting select') && document.querySelector('.workspace-main .grade-grid'))"),true);
     await click('結果出力');
     await waitText('CSVプレビュー');
@@ -370,26 +373,34 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await click('終了した採点を確認する');
     await setSelect('年度','');
     await setSelect('学期','');
-    assert.equal(await evaluate("document.querySelector('[data-alpha-grade-selected]')?.disabled"),true);
+    assert.equal(await evaluate("document.querySelector('[data-alpha-grade-selected]')?.disabled"),false);
     assert.equal(await evaluate("document.querySelector('[data-alpha-late-answers=class]')?.disabled"),false);
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-alpha-select-class]'), input=>input.checked)"),[true,true]);
+    assert.deepEqual(await evaluate("Array.from(document.querySelector('.grade-session-card-actions').children,item=>item.textContent)"),
+      ['クラスを追加','選択クラスを採点']);
+    assert.deepEqual(await evaluate("Array.from(document.querySelector('.grade-session-class-actions').children,item=>item.textContent)"),
+      ['確認と修正','採点','答案を追加']);
+    assert.equal(await evaluate("Boolean(document.querySelector('.grade-session-card-head [data-alpha-delete-session]') && document.querySelector('.grade-session-card-foot button'))"),true);
     const absenceLayout = classId=>evaluate(`(()=>{
       const names=document.querySelector('[data-alpha-absent-students=${classId}]');
-      const button=document.querySelector('[data-alpha-late-answers=${classId}]');
-      if (!names) return null;
-      const listRect=names.getBoundingClientRect();
-      const buttonRect=button.getBoundingClientRect();
+      const line=names.previousElementSibling;
       return {
         names:[...names.querySelectorAll('li')].map(entry=>entry.textContent),
-        beside:listRect.left>=buttonRect.right && listRect.top>=buttonRect.top && listRect.bottom<=buttonRect.bottom,
-        overflow:names.scrollHeight>names.clientHeight,
+        below:names.getBoundingClientRect().top>=line.getBoundingClientRect().bottom,
+        inside:names.getBoundingClientRect().right<=line.getBoundingClientRect().right,
       };
     })()`);
-    assert.deepEqual(await absenceLayout('class'),{names:['3番 吉田 陸'],beside:true,overflow:false});
-    const longList={names:['3番 吉田 陸','4番 川村 紬','5番 森 奏'],beside:true,overflow:true};
+    assert.deepEqual(await absenceLayout('class'),{names:['3番 吉田 陸'],below:true,inside:true});
+    const longList={names:['3番 吉田 陸','4番 川村 紬','5番 森 奏'],below:true,inside:true};
     assert.deepEqual(await absenceLayout('class-2'),longList);
     await cdp.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
     assert.deepEqual(await absenceLayout('class-2'),longList);
     await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.querySelectorAll('[data-alpha-select-class]').forEach(input=>input.click())");
+    assert.equal(await evaluate("document.querySelector('[data-alpha-grade-selected]')?.disabled"),true);
+    await click('採点を再開する');
+    await click('終了した採点を確認する');
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-alpha-select-class]'), input=>input.checked)"),[false,false]);
     await evaluate("document.querySelectorAll('[data-alpha-select-class]').forEach(input=>input.click())");
     await click('選択クラスを採点');
     await waitText('1組・2組');

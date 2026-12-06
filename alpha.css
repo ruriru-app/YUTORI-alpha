@@ -101,15 +101,29 @@ img,canvas {max-width:100%}
 .template-card {display:grid;gap:.65rem;align-content:start;border-top:4px solid var(--accent)}
 .template-card h2 {overflow-wrap:anywhere}
 .toolbar {display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;min-width:0}
-.grade-class-choice {display:inline-flex;align-items:center;gap:.45rem;min-height:2.4rem;cursor:pointer}
-.grade-class-choice > input {inline-size:1.1rem;block-size:1.1rem;margin:0;accent-color:var(--accent-dark)}
-.grade-absence-actions {display:flex;align-items:center;gap:.55rem;min-inline-size:0}
-.grade-absence-actions:has(.grade-absence-list) {flex:1 1 16rem}
-.grade-absence-actions > button {flex:none;white-space:nowrap}
-.grade-absence-list {
-  margin:0;padding:0 .15rem;min-inline-size:0;max-block-size:2lh;overflow:auto;scrollbar-width:thin;
-  list-style:none;font-size:.82rem;line-height:1.13rem;overflow-wrap:anywhere;color:var(--muted);
+.grade-session-card {gap:.65rem;padding:clamp(.68rem,1.35vw,.95rem)}
+.grade-session-card-head {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:.45rem .65rem;min-width:0;
 }
+.grade-session-card-head > button {justify-self:end;white-space:nowrap}
+.grade-session-card-info > :is(h2,time) {min-width:0;overflow-wrap:anywhere}
+.grade-session-card-actions {gap:.38rem .48rem}
+.grade-session-class {display:grid;gap:.27rem;min-width:0}
+.grade-session-class-line,.grade-session-class-summary,.grade-session-class-actions {
+  display:flex;align-items:center;gap:.32rem .45rem;min-width:0;
+}
+.grade-session-class-line,.grade-session-class-actions {flex-wrap:wrap}
+.grade-session-class-summary > .badge {flex:none;white-space:nowrap}
+.grade-class-choice {display:inline-flex;align-items:center;gap:.4rem;min-width:0;min-height:2.3rem;cursor:pointer}
+.grade-class-choice > input {flex:none;inline-size:1.1rem;block-size:1.1rem;margin:0;accent-color:var(--accent-dark)}
+.grade-class-choice > strong {min-width:0;overflow-wrap:anywhere}
+.grade-session-class-actions > button {padding:.34rem .54rem;font-size:.85rem;white-space:nowrap}
+.grade-absence-list {
+  display:flex;flex-wrap:wrap;gap:.12rem .75rem;margin:0;padding:0 .12rem;min-width:0;
+  list-style:none;font-size:.82rem;line-height:1.4;color:var(--muted);
+}
+.grade-absence-list > li {max-inline-size:100%;overflow-wrap:anywhere}
+.grade-session-card-foot {display:flex;justify-content:flex-end}
 .split {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(255px,1fr);align-items:start;gap:1rem}
 .fields {display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
 .field {display:grid;align-content:start;gap:.34rem;min-width:0}
