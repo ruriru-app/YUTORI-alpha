@@ -210,6 +210,7 @@ function viewContext(state) {
 const control = (context, tag, text) => context.root.find((node) => node.tag === tag && node.textContent === text);
 const fieldInput = (context, label) => context.root.find((node) =>
   node.tag === 'label' && node.textContent.startsWith(label))?.find((node) => node.tag === 'input');
+const openModelRegistration = (context) => control(context, 'button', '＋模範解答登録(任意)').fire('click');
 async function openQuestionRegistration(context) {
   const panel = control(context, 'button', '問題登録');
   if (panel && panel.attrs['aria-selected'] !== 'true') await panel.fire('click');
@@ -774,22 +775,26 @@ test('registers, previews and saves a teacher model with an adjusted cutout', as
     return new ViewNode('canvas', {}, []);
   };
   renderTemplate(context, template.id);
-  await openQuestionRegistration(context);
+  await openModelRegistration(context);
   const modelFile = context.root.find((node) => node.tag === 'input' && 'data-alpha-practice-model-pdf' in node.attrs);
   assert.ok(modelFile);
   modelFile.files = [{ name: '模範解答.pdf', pages: [first, second] }];
   await modelFile.fire('change');
   assert.match(context.root.textContent, /模範解答PDF 2ページ登録済み/);
-  await control(context, 'button', '問1 · 採点する解答欄').fire('click');
+  await context.root.find((node) => node.attrs['data-alpha-practice-model-box'] === 'q').fire('click');
   assert.ok(context.root.find((node) => 'data-alpha-practice-model-preview' in node.attrs));
   assert.deepEqual(crops.at(-1), { id: 'teacher-first', rect: { page: 0, x: .2, y: .25, w: .15, h: .2 } });
   const modelPageField = context.root.find((node) =>
     node.tag === 'label' && node.textContent.startsWith('模範解答のページ')).find((node) => node.tag === 'select');
   modelPageField.value = '1';
   await modelPageField.fire('change');
+  const movedPageBox = context.root.find((node) => node.attrs['data-alpha-practice-model-box'] === 'q');
   const left = fieldInput(context, 'お手本の左（%）');
   left.valueAsNumber = 38;
   await left.fire('change');
+  assert.ok(movedPageBox);
+  assert.equal(context.root.find((node) => node.attrs['data-alpha-practice-model-box'] === 'q'), movedPageBox);
+  assert.equal(movedPageBox.style.left, '38%');
   await control(context, 'button', '原本を保存').fire('click');
   const saved = context.state.templates[0];
   assert.deepEqual(saved.practiceModelPages, [first, second]);
@@ -797,6 +802,45 @@ test('registers, previews and saves a teacher model with an adjusted cutout', as
   const session = createSession('session', saved, {}, []);
   saved.practiceModelPages[1].id = 'changed';
   assert.equal(flow.practiceModelSource(session.template, session.template.regions[0]).page.id, 'teacher-second');
+});
+
+test('uses grading numbers on narrow model boxes and previews only the selected cutout after movement', async () => {
+  const first = { id: 'front-1', kind: 'answer', label: '表の大問1 小問1', page: 0, x: .2, y: .25, w: .025, h: .06 };
+  const second = { ...first, id: 'front-2', label: '表の大問1 小問2', x: .4 };
+  const template = { id: 'test', name: '書き取り', subject: '', grade: '', pages: [originalPage], regions: [first, second],
+    practiceModelPages: [{ ...originalPage, id: 'teacher' }] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  const crops = [];
+  context.media.crop = (page, rect) => new Promise((resolve) => crops.push({
+    page: page.id, rect: { ...rect }, finish() { resolve(new ViewNode('canvas', { sample: rect.x }, [])); },
+  }));
+  renderTemplate(context, template.id);
+  await openModelRegistration(context);
+  const box = (id) => context.root.find((node) => node.attrs['data-alpha-practice-model-box'] === id);
+  const selected = () => context.root.find((node) => 'data-alpha-practice-model-selected' in node.attrs);
+  const cropped = () => context.root.find((node) => 'data-alpha-practice-model-crop' in node.attrs);
+  assert.equal(box(first.id).textContent, '1');
+  assert.equal(box(second.id).textContent, '2');
+  assert.equal(crops.length, 0);
+  await box(first.id).fire('click');
+  await box(second.id).fire('click');
+  assert.equal(box(first.id).attrs['aria-pressed'], 'false');
+  assert.equal(box(second.id).attrs['aria-pressed'], 'true');
+  assert.match(selected().textContent, /表の大問1 小問2/);
+  crops[1].finish();
+  await Promise.resolve();
+  crops[0].finish();
+  await Promise.resolve();
+  assert.equal(cropped().find((node) => node.tag === 'canvas')?.attrs.sample, .4);
+  await box(second.id).fire('keydown', { key: 'ArrowRight', stopPropagation() {} });
+  assert.equal(crops.at(-1).page, 'teacher');
+  assert.equal(crops.at(-1).rect.x, .402);
+  crops.at(-1).finish();
+  await Promise.resolve();
+  assert.equal(cropped().find((node) => node.tag === 'canvas')?.attrs.sample, .402);
+  await control(context, 'button', '原本を保存').fire('click');
+  assert.equal(context.state.templates[0].regions[1].x, .4);
+  assert.equal(context.state.templates[0].regions[1].practiceModelRegion.x, .402);
 });
 
 test('an unanswered model page stays unavailable if original pages are reordered', () => {
@@ -821,7 +865,7 @@ test('a shorter replacement model PDF clears an invalid manual page without gues
   const context = viewContext({ templates: [template], classes: [], sessions: [] });
   const replacement = { ...originalPage, id: 'new-one' };
   renderTemplate(context, template.id);
-  await openQuestionRegistration(context);
+  await openModelRegistration(context);
   const modelFile = context.root.find((node) => node.tag === 'input' && 'data-alpha-practice-model-pdf' in node.attrs);
   modelFile.files = [{ name: '訂正した模範解答.pdf', pages: [replacement] }];
   await modelFile.fire('change');
@@ -1304,7 +1348,7 @@ test('keeps registration tabs adjacent and one panel visible when activating or 
   const tabs = () => context.root.find((node) => node.attrs.role === 'tablist');
   const tab = (name) => control(context, 'button', name);
   const panel = (name) => context.root.find((node) => node.attrs['data-alpha-registration-panel'] === name);
-  assert.deepEqual(tabs().children.map((node) => node.textContent), ['基本登録', '問題登録']);
+  assert.deepEqual(tabs().children.map((node) => node.textContent), ['基本登録', '問題登録', '＋模範解答登録(任意)']);
   assert.equal(tab('基本登録').attrs['aria-selected'], 'true');
   assert.equal(panel('basic').attrs.hidden, false);
   assert.equal(panel('questions').attrs.hidden, true);
@@ -1316,7 +1360,12 @@ test('keeps registration tabs adjacent and one panel visible when activating or 
   assert.equal(tab('基本登録').attrs.tabindex, -1);
   assert.equal(panel('basic').attrs.hidden, true);
   assert.equal(panel('questions').attrs.hidden, false);
-  await tab('問題登録').fire('keydown', { key: 'Home' });
+  assert.equal(panel('questions').find((node) => 'data-alpha-practice-model-pdf' in node.attrs), null);
+  await tab('問題登録').fire('keydown', { key: 'ArrowRight' });
+  assert.equal(panel('model').attrs.hidden, false);
+  assert.equal(panel('questions').attrs.hidden, true);
+  assert.ok(panel('model').find((node) => 'data-alpha-practice-model-pdf' in node.attrs));
+  await tab('＋模範解答登録(任意)').fire('keydown', { key: 'ArrowRight' });
   assert.equal(tab('基本登録').attrs['aria-selected'], 'true');
 });
 

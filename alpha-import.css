@@ -464,30 +464,25 @@ button.alpha-import-box[data-alpha-box-move] {
 
 .alpha-import-model-overview {
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--paper);
 }
 
-.alpha-import-model-overview > summary {
-  padding: .55rem .65rem;
-  color: var(--accent-dark);
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.alpha-import-model-overview-body {
+.alpha-import-model-overview-header {
   display: grid;
-  gap: .5rem;
-  padding: 0 .65rem .65rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .8fr);
+  gap: .65rem 1rem;
+  align-items: start;
+}
+
+.alpha-import-model-overview-tools {
+  gap: .3rem;
 }
 
 .alpha-import-model-overview-tools > .field {
-  flex: 0 1 min(100%, 14rem);
+  width: min(100%, 12rem);
 }
 
-.alpha-import-model-overview-tools > button {
-  overflow-wrap: anywhere;
+.alpha-import-model-overview-tools p {
+  margin: 0;
 }
 
 .alpha-import-model-overview-page {
@@ -495,44 +490,78 @@ button.alpha-import-box[data-alpha-box-move] {
 }
 
 .alpha-import-model-sheet.alpha-import-page {
-  width: min(100%, 42rem);
+  width: min(100%, 64rem);
+}
+
+button.alpha-import-model-box[aria-pressed="true"] {
+  z-index: 3;
+  outline: 2px solid #76263a;
+  outline-offset: 1px;
+  background: rgb(188 73 101 / .28);
 }
 
 button.alpha-import-model-box:hover,
 button.alpha-import-model-box:focus-visible {
-  z-index: 2;
   border-color: #9f4355;
   background: rgb(188 73 101 / .24);
 }
 
+button.alpha-import-model-box[aria-pressed="false"]:is(:hover, :focus-visible) {
+  z-index: 2;
+}
+
 .alpha-import-model-box > span {
   position: absolute;
-  inset: 0 auto auto 0;
-  max-width: 100%;
-  max-height: 100%;
-  overflow: hidden;
-  padding-inline: .15rem;
+  inset: -2px auto auto -2px;
+  min-width: 1.35em;
+  padding: .03rem .17rem;
+  border-radius: 2px;
   background: #76263a;
   color: white;
-  font-size: .65rem;
-  line-height: 1.2;
+  font-size: .7rem;
+  font-weight: 700;
+  line-height: 1.25;
   white-space: nowrap;
-  text-overflow: ellipsis;
   pointer-events: none;
 }
 
-.alpha-import-model-preview {
-  padding: .75rem;
+.alpha-import-model-confirmation {
+  min-width: 0;
+  padding: .4rem .55rem;
   border: 1px solid var(--line);
   border-radius: 10px;
+  background: var(--paper);
+}
+
+.alpha-import-model-confirmation h3 {
+  margin: 0 0 .2rem;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+
+.alpha-import-model-confirmation [data-alpha-practice-model-crop] {
+  display: grid;
+  align-items: center;
+  min-height: 4.5rem;
+  font-size: .85rem;
 }
 
 .alpha-import-model-crop canvas {
   display: block;
   max-width: 100%;
-  max-height: 8rem;
+  max-height: 4.5rem;
   object-fit: contain;
   border: 1px solid var(--line);
+}
+
+.alpha-import-model-mapping > .field {
+  margin-block: .4rem;
+}
+
+@media (max-width: 620px) {
+  .alpha-import-model-overview-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .alpha-import-box.is-redo-problem {
@@ -557,7 +586,7 @@ button.alpha-import-model-box:focus-visible {
 
 .alpha-registration-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.7fr);
   gap: .3rem;
   padding: .35rem .4rem 0;
   border-block-end: 1px solid var(--line);
@@ -570,7 +599,7 @@ button.alpha-import-model-box:focus-visible {
   border-radius: 8px 8px 0 0;
   background: transparent;
   font-size: .94rem;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .alpha-registration-trigger[aria-selected="true"] {

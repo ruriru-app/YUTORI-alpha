@@ -1,4 +1,5 @@
 import './assets/yutori-assessment-context.js';
+import { questionRegions } from './alpha-grading.mjs';
 import { planOriginalScoreSettings, scoreScopePageIndex } from './alpha-score-settings.mjs';
 
 const regionKinds = [
@@ -598,6 +599,7 @@ function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true } =
   box.setAttribute('data-alpha-box-move', '');
 
   function offset(dx, dy) {
+    const { w, h } = current;
     return { ...current, x: clamp(current.x + dx, 0, Math.max(0, 1 - w)), y: clamp(current.y + dy, 0, Math.max(0, 1 - h)) };
   }
 
@@ -614,6 +616,7 @@ function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true } =
     suppressClick = false;
     drag = { pointer: event.pointerId, start: pointerPosition(event, stage), x: event.clientX, y: event.clientY, moved: false };
     box.focus?.({ preventScroll: true });
+    if (!box.isConnected) { drag = null; return; }
     box.setPointerCapture(event.pointerId);
   });
 
@@ -665,6 +668,10 @@ function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true } =
     setBoxPosition(box, next);
     commit(next, 'keyboard');
   });
+  return ({ x, y, w, h }) => {
+    current = { x, y, w, h };
+    setBoxPosition(box, current);
+  };
 }
 
 function attachBoxDrawing(ctx, stage, layer, onDraw, { preventTouchGestureDrawing = false, canDraw = () => true } = {}) {
@@ -873,91 +880,147 @@ function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria) {
     }, 'danger'));
 }
 
-function modelMoveBox(ctx, stage, question, rectangle, onMove, { selected = false, showLabel = false } = {}) {
-  const label = regionLabel(question);
+function modelMoveBox(ctx, stage, rectangle, onMove, { label, number, selected = false }) {
   const box = ctx.el('button', {
     type: 'button', class: 'alpha-import-box is-model alpha-import-model-box' + (selected ? ' is-selected' : ''),
     'aria-label': label + 'の模範解答の範囲', title: label,
-  }, showLabel && ctx.el('span', { 'aria-hidden': 'true' }, question.label || label));
+  }, number && ctx.el('span', { 'aria-hidden': 'true' }, String(number)));
   setBoxPosition(box, rectangle);
-  attachBoxMove(stage, box, rectangle, onMove);
-  return box;
+  const setRectangle = attachBoxMove(stage, box, rectangle, onMove);
+  return { box, setRectangle };
 }
 
-function teacherModelOverview(ctx, draft, sourcePage, question, state, onChange) {
+function teacherModelOverview(ctx, draft, sourcePage, state) {
   const pages = draft.practiceModelPages;
-  const preferred = state.page ?? practiceModelSource(draft, question)?.rect.page ?? sourcePage;
-  let selectedPage = Math.min(preferred, pages.length - 1);
-  let stage;
-  let layer;
+  const questions = questionRegions(draft);
+  const labels = new Map(questions.map((item, index) => {
+    const number = `問${index + 1}`;
+    const label = item.label || '';
+    const alreadyNumbered = label.match(/^問\d+(?=[\s・·:：]|$)/)?.[0] === number;
+    return [item.id, alreadyNumbered ? label : [number, label].filter(Boolean).join(' · ')];
+  }));
+  let currentQuestion;
+  let currentPreview;
+  let selectedPage = Math.min(state.page ?? sourcePage, pages.length - 1);
+  let originalPage = Math.min(state.originalPage ?? sourcePage, draft.pages.length - 1);
+  let boxes = [];
+  let sheet;
   let mountedPage = -1;
   const host = ctx.el('div', { class: 'alpha-import-model-overview-page' });
-  const count = ctx.el('p', { class: 'muted', 'aria-live': 'polite' });
-  const panel = ctx.el('details', {
-    class: 'alpha-import-model-overview', open: state.open, 'data-alpha-practice-model-overview': '',
-  }, ctx.el('summary', {}, '模範解答の範囲を調整'));
+  const count = ctx.el('p', { class: 'muted' });
+  const selectedName = ctx.el('h3', { 'data-alpha-practice-model-selected': '', 'aria-live': 'polite' });
+  const crop = ctx.el('div', { 'data-alpha-practice-model-crop': '' });
+  const tools = ctx.el('div', { class: 'stack' });
   const chooser = select(ctx, '表示する模範解答ページ',
     pages.map((_, index) => [index, `${index + 1} / ${pages.length}`]), selectedPage, (value) => {
       const page = Number(value);
       if (!pages[page]) return;
-      state.page = selectedPage = page;
-      refresh();
+      showPage(page);
+      if (practiceModelSource(draft, currentQuestion)?.rect.page !== page) selectQuestion(null);
     }, { 'data-alpha-practice-model-overview-page': '' });
+  const questionChooser = select(ctx, '確認する設問',
+    [['', '設問を選択'], ...labels], '', (id) => {
+      selectQuestion(questions.find((item) => item.id === id), true);
+    }, { 'data-alpha-practice-model-question': '' });
+
+  function showPage(page) {
+    state.page = selectedPage = page;
+    chooser.lastElementChild.value = String(page);
+    refreshSheet();
+  }
+
+  function markSelection() {
+    for (const { item, box } of boxes) box.setAttribute('aria-pressed', String(item.id === state.selectedId));
+  }
+
+  function selectQuestion(item, followPage = false) {
+    state.selectedId = item?.id ?? '';
+    questionChooser.lastElementChild.value = state.selectedId;
+    const modelPage = practiceModelSource(draft, item)?.rect.page;
+    if (followPage && modelPage != null && modelPage !== selectedPage) showPage(modelPage);
+    if (item !== currentQuestion || !currentPreview) {
+      currentQuestion = item;
+      currentPreview = item ? teacherModelPreview(ctx, draft, item, () => {
+        const updated = practiceModelSource(draft, item);
+        const handle = boxes.find((entry) => entry.item === item);
+        if (handle && updated?.rect.page === selectedPage) handle.setRectangle(updated.rect);
+        else showPage(updated?.rect.page ?? selectedPage);
+      }) : null;
+      selectedName.textContent = item ? labels.get(item.id) : '選択した枠の切り出し';
+      if (currentPreview) {
+        crop.replaceChildren(currentPreview.cropped);
+        tools.replaceChildren(currentPreview.panel);
+      } else {
+        crop.textContent = '枠を選ぶと、ここにお手本が表示されます。';
+        tools.replaceChildren();
+      }
+    } else {
+      currentPreview.refresh();
+    }
+    markSelection();
+  }
 
   function modelRect({ x, y, w, h }) {
     return { page: selectedPage, x, y, w, h };
   }
 
   function canMap(item) {
-    return item.kind === 'answer' && item.page === sourcePage && selectedPage !== sourcePage
+    return item.page === originalPage && selectedPage !== originalPage
       && item.practiceModelRegion == null && validPageRect(pages, modelRect(item));
   }
 
-  const map = action(ctx, `原本${sourcePage + 1}ページ目の未調整の枠を配置`, () => {
-    for (const item of draft.regions.filter(canMap)) {
-      item.practiceModelRegion = modelRect(item);
-      onChange(item);
-    }
-    refresh();
+  const map = action(ctx, '未調整の枠を表示中のページに配置', () => {
+    for (const item of questions.filter(canMap)) item.practiceModelRegion = modelRect(item);
+    refreshSheet();
+    currentPreview?.refresh();
   });
   map.setAttribute('data-alpha-map-model-page', '');
+  const originalChooser = select(ctx, '枠を引き継ぐ原本のページ',
+    draft.pages.map((_, index) => [index, `${index + 1} / ${draft.pages.length}`]), originalPage, (value) => {
+      state.originalPage = originalPage = Number(value);
+      map.disabled = !questions.some(canMap);
+    });
 
-  function refresh() {
-    if (!panel.open) return;
+  function refreshSheet() {
     if (mountedPage !== selectedPage) {
-      ({ stage, layer } = pagePreview(ctx, pages[selectedPage], `模範解答 ${selectedPage + 1}ページ目`,
-        'alpha-import-model-sheet', undefined, 1500));
+      sheet = pagePreview(ctx, pages[selectedPage], `模範解答 ${selectedPage + 1}ページ目`,
+        'alpha-import-model-sheet', undefined, 1500);
       mountedPage = selectedPage;
-      host.replaceChildren(stage);
+      host.replaceChildren(sheet.stage);
     }
-    const boxes = [];
-    for (const item of draft.regions) {
+    boxes = questions.flatMap((item, index) => {
       const source = practiceModelSource(draft, item);
-      if (source?.rect.page !== selectedPage) continue;
-      const box = modelMoveBox(ctx, stage, item, source.rect, (moved) => {
-        item.practiceModelRegion = { page: selectedPage, ...moved };
-        map.hidden = !draft.regions.some(canMap);
-        onChange(item);
-      }, { selected: item === question, showLabel: true });
-      box.setAttribute('data-alpha-practice-model-box', item.id);
-      boxes.push(box);
-    }
-    layer.replaceChildren(...boxes);
-    map.hidden = !draft.regions.some(canMap);
+      if (source?.rect.page !== selectedPage) return [];
+      const handle = modelMoveBox(ctx, sheet.stage, source.rect, (moved) => {
+        item.practiceModelRegion = { page: source.rect.page, ...moved };
+        map.disabled = !questions.some(canMap);
+        selectQuestion(item);
+      }, { label: labels.get(item.id), number: index + 1 });
+      handle.box.setAttribute('data-alpha-practice-model-box', item.id);
+      handle.box.addEventListener('click', () => selectQuestion(item));
+      return [{ item, ...handle }];
+    });
+    sheet.layer.replaceChildren(...boxes.map(({ box }) => box));
+    markSelection();
+    map.disabled = !questions.some(canMap);
     count.textContent = boxes.length ? `表示中の解答欄 ${boxes.length}件` : 'このページに解答欄は配置されていません。';
   }
 
-  panel.addEventListener('toggle', () => {
-    if (!panel.isConnected) return;
-    state.open = panel.open;
-    refresh();
-  });
-  panel.append(ctx.el('div', { class: 'alpha-import-model-overview-body' },
-    ctx.el('div', { class: 'alpha-import-controls alpha-import-model-overview-tools' }, chooser, map),
-    ctx.el('p', { class: 'muted' }, '枠をドラッグして位置を合わせます。選択した枠は矢印キーで微調整できます。'),
-    count, host));
-  refresh();
-  return { panel, refresh };
+  refreshSheet();
+  selectQuestion(questions.find((item) => item.id === state.selectedId));
+  return {
+    controls: questions.length && ctx.el('section', { class: 'panel stack' }, questionChooser, tools,
+      ctx.el('details', { class: 'alpha-import-model-mapping' },
+        ctx.el('summary', {}, '別のページに枠を引き継ぐ'), originalChooser, map)),
+    panel: ctx.el('section', { class: 'panel stack alpha-import-model-overview', 'data-alpha-practice-model-overview': '' },
+      ctx.el('div', { class: 'alpha-import-model-overview-header' },
+        ctx.el('div', { class: 'stack alpha-import-model-overview-tools' },
+          ctx.el('h2', {}, '模範解答の範囲を調整'), chooser,
+          ctx.el('p', { class: 'muted' }, '採点と同じ通し番号で表示します。枠を選んで切り出しを確認し、ドラッグや矢印キーで位置を調整できます。'),
+          count),
+        ctx.el('div', { class: 'alpha-import-model-confirmation' }, selectedName, crop)),
+      host),
+  };
 }
 
 function teacherModelPreview(ctx, draft, question, onChange) {
@@ -967,8 +1030,7 @@ function teacherModelPreview(ctx, draft, question, onChange) {
   const coordinateControls = [];
   let previewRevision = 0;
   let openedPage = -1;
-  let openedStage = null;
-  let openedLayer = null;
+  let openedHandle = null;
 
   function update(rect, keepOverlay = false) {
     question.practiceModelRegion = rect;
@@ -1002,8 +1064,7 @@ function teacherModelPreview(ctx, draft, question, onChange) {
     if (!editor.open) return;
     if (!source) {
       openedPage = -1;
-      openedStage = null;
-      openedLayer = null;
+      openedHandle = null;
       pageHost.textContent = '模範解答のページを選択してください。';
       return;
     }
@@ -1011,13 +1072,12 @@ function teacherModelPreview(ctx, draft, question, onChange) {
       const { stage, layer } = pagePreview(ctx, source.page, '模範解答の用紙', 'is-editable');
       attachBoxDrawing(ctx, stage, layer, (rectangle) => update({ page: source.rect.page, ...rectangle }));
       openedPage = source.rect.page;
-      openedStage = stage;
-      openedLayer = layer;
+      openedHandle = modelMoveBox(ctx, stage, source.rect, (moved) =>
+        update({ page: source.rect.page, ...moved }, true), { label: regionLabel(question), selected: true });
+      layer.append(openedHandle.box);
       pageHost.replaceChildren(stage);
     }
-    const box = modelMoveBox(ctx, openedStage, question, source.rect, (moved) =>
-      update({ page: source.rect.page, ...moved }, true), { selected: true });
-    openedLayer.replaceChildren(box);
+    openedHandle.setRectangle(source.rect);
   }
 
   function refresh(keepOverlay = false) {
@@ -1030,8 +1090,9 @@ function teacherModelPreview(ctx, draft, question, onChange) {
     }
 
     if (!source) {
-      cropped.textContent = '切り出し範囲を調整して、模範解答のページを選択してください。';
+      cropped.textContent = '「切り出し範囲を調整」で模範解答のページを選んでください。';
     } else {
+      cropped.textContent = '切り出しを表示中…';
       ctx.media.crop(source.page, source.rect, { maxEdge: 450 }).then((image) => {
         if (revision !== previewRevision) return;
         image.setAttribute('role', 'img');
@@ -1052,9 +1113,10 @@ function teacherModelPreview(ctx, draft, question, onChange) {
       onChange();
     }));
   editor.addEventListener('toggle', () => refreshEditor(practiceModelSource(draft, question)));
+  refresh();
   return {
-    panel: ctx.el('section', { class: 'alpha-import-model-preview stack', 'data-alpha-practice-model-preview': 'true' },
-      ctx.el('h3', {}, '練習のお手本'), cropped, editor),
+    panel: ctx.el('div', { class: 'alpha-import-model-preview', 'data-alpha-practice-model-preview': 'true' }, editor),
+    cropped,
     refresh,
   };
 }
@@ -1295,7 +1357,7 @@ export function renderTemplate(ctx, id) {
   const registrationMemory = new Map();
   let basicTarget = null;
   let pageAdjustmentsOpen = false;
-  const modelOverviewState = { open: false, page: null };
+  const modelOverviewState = {};
   let criterionSettingsOpen = false;
   let activeTarget = null;
   let pendingCounts = null;
@@ -1514,7 +1576,7 @@ export function renderTemplate(ctx, id) {
     const teacherPanel = pdfPanel({
       title: '模範解答PDFを登録', label: '模範解答PDF（練習のお手本）', model: true,
       count: draft.practiceModelPages?.length, errorMessage: '模範解答PDFを読み込めませんでした。',
-      empty: '先生が用意した模範解答PDFを読み込みます。設問ごとの解答欄を選ぶと、切り出しを確認できます。',
+      empty: '漢字練習のお手本にする模範解答PDFを読み込みます。',
       apply: (pages) => replacePracticeModelPages(draft, pages),
     });
     if (draft.practiceModelPages?.length) {
@@ -1681,7 +1743,6 @@ export function renderTemplate(ctx, id) {
       previewPanning,
       setPreviewPanning(enabled) { previewPanning = enabled; },
       pageAdjustmentsOpen,
-      modelOverviewState,
       setPageAdjustmentsOpen(open) { pageAdjustmentsOpen = open; },
       setPage(index, changedStructure = false) {
         if (rangeCopy?.kind || changedStructure) rangeCopy = null;
@@ -1707,7 +1768,10 @@ export function renderTemplate(ctx, id) {
       },
       setRegion(regionId) { rangeCopy = null; activeTarget = null; basicTarget = null; selectedId = regionId; paint(); },
     });
-    const pagePanel = draft.pages.length ? makePagePanel() : null;
+    const isModelRegistration = registrationSection === 'model';
+    const pagePanel = !isModelRegistration && draft.pages.length ? makePagePanel() : null;
+    const modelOverview = isModelRegistration && draft.practiceModelPages?.length
+      ? teacherModelOverview(ctx, draft, pageIndex, modelOverviewState) : null;
     refreshBasicChoices = () => pagePanel?.refreshBasicTargets(basicTarget);
 
     function activateTab(key) {
@@ -1715,18 +1779,23 @@ export function renderTemplate(ctx, id) {
       registrationHost.querySelector?.('#alpha-registration-' + key)?.focus({ preventScroll: true });
     }
 
-    function registrationTab(key, label) {
+    const registrationItems = [['basic', '基本登録'], ['questions', '問題登録'], ['model', '＋模範解答登録(任意)']];
+    function registrationTab([key, label], index) {
       const selected = registrationSection === key;
       return ctx.el('button', {
         type: 'button', role: 'tab', id: 'alpha-registration-' + key, class: 'alpha-registration-trigger',
         tabindex: selected ? 0 : -1, 'aria-selected': String(selected), 'aria-controls': 'alpha-registration-' + key + '-panel',
         'data-alpha-registration-section': key, onclick: () => activateTab(key),
         onkeydown(event) {
-          if (event.key === 'Home') activateTab('basic');
-          else if (event.key === 'End') activateTab('questions');
-          else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') activateTab(key === 'basic' ? 'questions' : 'basic');
+          const size = registrationItems.length;
+          let next;
+          if (event.key === 'Home') next = 0;
+          else if (event.key === 'End') next = size - 1;
+          else if (event.key === 'ArrowLeft') next = (index - 1 + size) % size;
+          else if (event.key === 'ArrowRight') next = (index + 1) % size;
           else return;
           event.preventDefault();
+          activateTab(registrationItems[next][0]);
         },
       }, label);
     }
@@ -1743,12 +1812,16 @@ export function renderTemplate(ctx, id) {
     const pageFields = ctx.el('div', {}, pagePanel?.questionControls);
     const registrationTabs = ctx.el('section', { class: 'panel alpha-registration-section' },
       ctx.el('div', { class: 'alpha-registration-tabs', role: 'tablist', 'aria-label': '原本の登録項目' },
-        registrationTab('basic', '基本登録'), registrationTab('questions', '問題登録')),
+        ...registrationItems.map(registrationTab)),
       registrationPanel('basic', metadata, originalPanel, pagePanel?.basicControls, criteria),
       registrationPanel('questions', pagePanel?.questionPageControl && pageChoice, registration,
-        pagePanel?.questionControls && pageFields, teacherPanel));
-    const preview = ctx.el('div', { class: 'alpha-import-preview-host' }, pagePanel?.content ?? ctx.el('section', { class: 'panel' },
-      ctx.el('p', { class: 'muted' }, '原本PDFを登録すると、ここで範囲を指定できます。')));
+        pagePanel?.questionControls && pageFields),
+      registrationPanel('model', teacherPanel, modelOverview?.controls));
+    const preview = ctx.el('div', { class: 'alpha-import-preview-host' },
+      modelOverview?.panel ?? pagePanel?.content ?? ctx.el('section', { class: 'panel' },
+        ctx.el('p', { class: 'muted' }, isModelRegistration
+          ? '模範解答PDFを登録すると、ここで切り出し範囲を確認できます。'
+          : '原本PDFを登録すると、ここで範囲を指定できます。')));
 
     function focusQuestionPage(nextPage) {
       if (registrationSection !== 'questions' || nextPage === pageIndex || !draft.pages[nextPage]) return;
@@ -1822,13 +1895,6 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
   const copy = section === 'questions' ? changes.rangeCopy : null;
   const region = target?.kind === 'answer' ? targetRect : basicRegion ?? visibleRegions.find(({ id }) => id === selectedId);
   const selectRegion = (id) => changes.setRegion(id);
-  const model = region?.kind === 'answer' && draft.practiceModelPages?.length
-    ? teacherModelPreview(ctx, draft, region, () => modelOverview?.refresh()) : null;
-  const modelOverview = section === 'questions' && draft.practiceModelPages?.length
-    ? teacherModelOverview(ctx, draft, pageIndex, region, changes.modelOverviewState, (item) => {
-      if (item === region) model?.refresh();
-    }) : null;
-
   const refreshBox = () => {
     const highlights = [...visibleRegions];
     let selected = region?.id;
@@ -1866,8 +1932,6 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
       });
       layer.append(handle);
     }
-    model?.refresh();
-    modelOverview?.refresh();
   };
   refreshBox();
 
@@ -2032,7 +2096,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
     questionControls: section === 'questions' && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
       regionList, cropFields, targetEditor),
     content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, `原本 ${pageIndex + 1} / ${draft.pages.length} ページ`),
-      guide, basicGuide, copyControls, modelOverview?.panel, model?.panel, instructions, zoom?.controls, zoom?.viewport ?? stage),
+      guide, basicGuide, copyControls, instructions, zoom?.controls, zoom?.viewport ?? stage),
     zoomViewport: zoom?.viewport,
     refreshBasicTargets,
   };
