@@ -207,6 +207,23 @@ button.alpha-import-box {
   border-radius: 2px;
 }
 
+button.alpha-import-box[data-alpha-box-move] {
+  cursor: move;
+  touch-action: none;
+}
+
+.alpha-import-box.is-range-duplicate {
+  z-index: 3;
+  border-color: #285580;
+  border-style: dashed;
+  background: rgb(109 165 228 / .30);
+}
+
+.alpha-import-box.is-range-duplicate:focus-visible {
+  outline: 2px solid #285580;
+  outline-offset: 2px;
+}
+
 .alpha-import-box.is-identity {
   border-color: #344a9b;
   background: rgb(56 90 202 / .16);
@@ -444,6 +461,65 @@ button.alpha-import-box {
   min-width: 0;
 }
 
+
+.alpha-import-model-overview {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.alpha-import-model-overview > summary {
+  padding: .55rem .65rem;
+  color: var(--accent-dark);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.alpha-import-model-overview-body {
+  display: grid;
+  gap: .5rem;
+  padding: 0 .65rem .65rem;
+}
+
+.alpha-import-model-overview-tools > .field {
+  flex: 0 1 min(100%, 14rem);
+}
+
+.alpha-import-model-overview-tools > button {
+  overflow-wrap: anywhere;
+}
+
+.alpha-import-model-overview-page {
+  min-width: 0;
+}
+
+.alpha-import-model-sheet.alpha-import-page {
+  width: min(100%, 42rem);
+}
+
+button.alpha-import-model-box:hover,
+button.alpha-import-model-box:focus-visible {
+  z-index: 2;
+  border-color: #9f4355;
+  background: rgb(188 73 101 / .24);
+}
+
+.alpha-import-model-box > span {
+  position: absolute;
+  inset: 0 auto auto 0;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  padding-inline: .15rem;
+  background: #76263a;
+  color: white;
+  font-size: .65rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
 
 .alpha-import-model-preview {
   padding: .75rem;

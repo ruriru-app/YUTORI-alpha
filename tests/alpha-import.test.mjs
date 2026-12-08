@@ -1379,3 +1379,48 @@ test('keeps unsubmitted question-count values when switching registration tabs',
   await control(context, 'button', '原本を保存').fire('click');
   assert.deepEqual(context.state.templates[0].redoProblems.map(({ page }) => page), [1, 1]);
 });
+
+test('duplicates a free answer frame without copying an answer, model crop or link', async () => {
+  const region = { id: 'source', kind: 'answer', label: '問1', page: 0, x: .2, y: .25, w: .12, h: .07,
+    points: 8, answer: '原本の手本', criterion: '', practiceModelRegion: { page: 0, x: .6, y: .5, w: .1, h: .1 } };
+  const template = { id: 'source', name: '架空のテスト', subject: '', grade: '', criteria: [], regions: [region], pages: [originalPage] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
+  await control(context, 'button', '問1 · 採点する解答欄').fire('click');
+  const duplicate = control(context, 'button', '同じ大きさの枠を複製');
+  assert.ok(duplicate);
+  await duplicate.fire('click');
+  assert.ok(context.root.find(node => 'data-alpha-range-duplicate' in node.attrs));
+  await control(context, 'button', 'この位置で登録').fire('click');
+  await control(context, 'button', '原本を保存').fire('click');
+  const [source, copied] = context.state.templates[0].regions;
+  assert.deepEqual(source, region);
+  assert.notEqual(copied.id, source.id);
+  assert.deepEqual([copied.page, copied.w, copied.h], [0, source.w, source.h]);
+  assert.notEqual(copied.x, source.x);
+  assert.equal(copied.answer, '');
+  assert.equal(copied.points, 1);
+  assert.equal(copied.practiceModelRegion, undefined);
+});
+
+test('reuses a structured answer frame size for the next empty slot without overwriting its rubric', async () => {
+  const problem = { id: 'major', page: 0, label: '大問1',
+    subquestions: [{ id: 'one', label: '小問1', points: 2 }, { id: 'two', label: '小問2', points: 5 }] };
+  const first = { id: 'first', kind: 'answer', label: '小問1', page: 0, x: .2, y: .25, w: .12, h: .07,
+    points: 2, answer: '原本の手本', criterion: '', redoProblemId: 'major', redoSubquestionId: 'one' };
+  const template = { id: 'test', name: '架空のテスト', subject: '', grade: '', criteria: [], regions: [first],
+    pages: [originalPage], redoProblems: [problem] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
+  await context.root.find(node=>node.attrs['data-alpha-redo-target']==='answer' && node.attrs['data-alpha-redo-subquestion']==='one').fire('click');
+  await control(context, 'button', '同じ大きさの枠を複製').fire('click');
+  await control(context, 'button', 'この位置で登録').fire('click');
+  await control(context, 'button', '原本を保存').fire('click');
+  const [source, copied] = context.state.templates[0].regions;
+  assert.equal(source.redoSubquestionId, 'one');
+  assert.equal(copied.redoSubquestionId, 'two');
+  assert.equal(copied.redoProblemId, 'major');
+  assert.deepEqual([copied.w, copied.h, copied.points, copied.answer], [first.w, first.h, 5, '']);
+});
