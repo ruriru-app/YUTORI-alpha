@@ -883,6 +883,7 @@ test('edits model spellings in registered question order and preserves both meth
   const context = viewContext({ templates: [template], classes: [], sessions: [] });
   const mode = (key) => context.root.find((node) => node.attrs['data-alpha-answer-mode'] === key);
   const spellingField = (id) => context.root.find((node) => node.attrs['data-alpha-direct-answer'] === id);
+  const promptField = (id) => context.root.find((node) => node.attrs['data-alpha-direct-prompt'] === id);
   const imageFile = () => context.root.find((node) => 'data-alpha-practice-model-pdf' in node.attrs);
 
   renderTemplate(context, template.id);
@@ -897,21 +898,51 @@ test('edits model spellings in registered question order and preserves both meth
   assert.equal(spellingField('q1').value, 'ten');
   spellingField('q2').value = "I'm OK.";
   await spellingField('q2').fire('input');
+  assert.equal(promptField('q2')?.value, '');
+  promptField('q2').value = '私は大丈夫です。';
+  await promptField('q2').fire('input');
+  promptField('q3').value = '月曜日';
+  await promptField('q3').fire('input');
+  promptField('q3').value = '';
+  await promptField('q3').fire('input');
   await mode('image').fire('click');
   assert.ok(imageFile());
   assert.equal(spellingField('q2'), null);
   await mode('text').fire('click');
   assert.equal(spellingField('q2').value, "I'm OK.");
+  assert.equal(promptField('q2').value, '私は大丈夫です。');
   await control(context, 'button', '原本を保存').fire('click');
 
   const [saved] = context.state.templates;
   assert.equal(saved.answerRegistrationMode, 'text');
   assert.deepEqual(saved.practiceModelPages, [modelPage]);
   assert.deepEqual(saved.regions.map(({ id, answer }) => [id, answer]), [['q3', 'Monday'], ['q2', "I'm OK."], ['q1', 'ten']]);
+  assert.equal(saved.regions[1].practicePrompt, '私は大丈夫です。');
+  assert.equal(Object.hasOwn(saved.regions[0], 'practicePrompt'), false);
+  assert.equal(Object.hasOwn(saved.regions[2], 'practicePrompt'), false);
   renderTemplate(context, saved.id);
   await openModelRegistration(context);
   assert.equal(mode('text').attrs['aria-pressed'], 'true');
   assert.equal(spellingField('q2').value, "I'm OK.");
+  assert.equal(promptField('q2').value, '私は大丈夫です。');
+});
+
+test('uses only the linked small-question crop from the original as a practice prompt', () => {
+  const crop = { x: .2, y: .3, w: .15, h: .1 };
+  const front = { id: 'original-front' };
+  const back = { id: 'original-back' };
+  const template = { pages: [front, back], practiceModelPages: [{ id: 'teacher-answer' }], redoProblems: [{
+    id: 'major', page: 1, x: 0, y: 0, w: 1, h: 1, subquestions: [
+      { id: 'placed', ...crop }, { id: 'unplaced' }, { id: 'invalid', ...crop, w: 1 },
+    ],
+  }] };
+  const linked = { kind: 'answer', page: 1, redoProblemId: 'major', redoSubquestionId: 'placed',
+    x: .4, y: .5, w: .25, h: .1 };
+  assert.deepEqual(flow.practicePromptSource(template, linked), { page: back, rect: { page: 1, ...crop } });
+  assert.equal(flow.practicePromptSource(template, { ...linked, redoSubquestionId: 'unplaced' }), null);
+  assert.equal(flow.practicePromptSource(template, { ...linked, redoSubquestionId: 'invalid' }), null);
+  assert.equal(flow.practicePromptSource(template, { ...linked, redoSubquestionId: undefined }), null);
+  assert.equal(flow.practicePromptSource({ ...template, pages: [front] }, linked), null);
 });
 
 test('uses grading numbers on narrow model boxes and previews only the selected cutout after movement', async () => {

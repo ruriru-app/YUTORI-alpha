@@ -11,7 +11,7 @@ const files = [
   './assets/grading-palette.svg','./assets/grading-palette-ok.svg','./assets/grading-palette-ng.svg','./assets/grading-palette-partial.svg',
   './assets/grade-circle-hand.svg','./assets/grade-cross-hand.svg',
   './assets/grade-triangle-hand.svg','./assets/yutori-academic-years.js','./assets/yutori-class-identity.js',
-  './assets/yutori-assessment-context.js','./assets/yutori-results-export.js'
+  './assets/yutori-assessment-context.js','./assets/yutori-results-export.js','./assets/fonts/ruriru/RuRiRuFontv2.ttf'
 ];
 self.addEventListener('install',event => {
   const fresh = files.map(file => new Request(new URL(file, self.registration.scope), {cache:'reload'}));

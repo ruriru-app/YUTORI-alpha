@@ -225,7 +225,7 @@ function shareOriginal(template, asset) {
     const result = shareFields(region, {
       id:isId,kind:(kind) => regionKinds.has(kind),label:isText,page:hasPage,...rectFields,
       answer:isText,points:isPoints,criterion:isText,scope:isScope,
-      practice:(value) => typeof value === 'boolean' || isText(value),practiceText:isText,
+      practice:(value) => typeof value === 'boolean' || isText(value),practiceText:isText,practicePrompt:isText,
       redoProblemId:isId,redoSubquestionId:isId,
     });
     requireShare(result.id && result.kind && validPageRect(pages,result) && !regionIds.has(result.id));

@@ -96,42 +96,61 @@ test("directly registered spellings form an individual reverse with exact text a
   const plan = makeReturnPlan(active, {practice: true});
   assert.deepEqual(plan.map(page => [page.kind, page.row.studentId, page.side, page.pages]), [
     ["test", "a1", 1, [0, 1]], ["practice", "a1", 2, []],
-    ["test", "b1", 1, [0, 1]], ["blank", "b1", 2, []],
+    ["test", "b1", 1, [0, 1]], ["practice", "b1", 2, []],
   ]);
   assert.equal(plan[1].practiceFormat, "text");
-  assert.deepEqual(plan[1].practice, [{id: "q1", label: "問1", text: "Look up"}]);
+  assert.deepEqual(plan[1].practice, [{id: "q1", label: "問1", text: "Look up", rate: 50}]);
+  assert.equal(plan[3].practiceAllCorrect, true);
   assert.deepEqual(practiceItems(english, mixed, {includePartial: true, excludedIds: new Set(["q1"])}), [
     {id: "q2", label: "問2", text: "don't"},
   ]);
 });
 
-test("word practice prints one whole spelling and the requested blank spaces without cropping a scan", async () => {
+test("word practice puts high correct-rate questions first without adding another reverse", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const english = {...template, answerRegistrationMode: "text", regions: template.regions.map((question, index) =>
+    ({...question, answer: ["weather", "mountain"][index]}))};
+  const other = makeRow("other", {q1: "ng", q2: "ok"});
+  const active = {...session, template: english, cohorts: [{...cohort, rows: [zero, other]}]};
+  const plan = makeReturnPlan(active, {practice: true});
+  assert.equal(plan.length, 4);
+  assert.deepEqual(plan[1].practice.map(({id, rate}) => [id, rate]), [["q2", 50], ["q1", 0]]);
+});
+
+test("word practice matches YUTORI's four guides and puts the gray spelling on the red baseline", async () => {
   const {renderReturnPage} = await moduleUnderTest();
   const previousDocument = globalThis.document;
   const print = [];
   const drawn = [];
   const drawing = {
-    save() {}, restore() {}, scale() {}, fillRect() {}, strokeRect() {}, beginPath() {}, setLineDash() {},
-    fillText(value) { print.push(value); },
-    lineTo(x, y) { drawn.push([x, y]); },
+    save() {}, restore() {}, scale() {}, fillRect() {}, strokeRect() {}, beginPath() {},
+    setLineDash(dash) { this.dash = dash; },
+    measureText(value) { return {width: value.length * 2}; },
+    fillText(value, x, y) { print.push({value, x, y, color: this.fillStyle, font: this.font}); },
+    lineTo(x, y) { drawn.push({x, y, color: this.strokeStyle, dash: this.dash}); },
     moveTo() {}, stroke() {},
   };
   globalThis.document = {createElement: () => ({getContext: () => drawing})};
   try {
     const {warnings} = await renderReturnPage(
-      {media: {crop() { assert.fail("text practice should not crop a scan"); }}},
-      {template: {...template, answerRegistrationMode: "text"}},
+      {media: {crop() { assert.fail("a typed prompt should take precedence over a scan"); }}},
+      {template: {...template, name: "英単語", answerRegistrationMode: "text",
+        regions: [{...template.regions[0], practicePrompt: "天気"}]}},
       {kind: "practice", practiceFormat: "text", widthMm: 210, heightMm: 297, cohort, row: mixed,
-        practice: [{id: "q1", label: "表の大問1 小問2", text: "don't look"}]},
-      {practiceRepetitions: 2},
+        practice: [{id: "q1", label: "表の大問1 小問2", text: "don't look", rate: 75}]},
     );
     assert.deepEqual(warnings, []);
-    assert.ok(print.includes("書き直し課題"));
-    assert.ok(print.includes("表の大問1 小問2"));
-    assert.equal(print.filter(text => text === "don't look").length, 1);
-    assert.equal(drawn.length, 4);
-    assert.equal(drawn[0][1], drawn[1][1]);
-    assert.equal(drawn[2][1], drawn[3][1]);
+    assert.ok(print.some(({value}) => value === "個別練習プリント"));
+    assert.ok(print.some(({value}) => value === "表の大問1 小問2"));
+    assert.ok(print.some(({value}) => value === "天気"));
+    assert.ok(print.some(({value}) => value === "正答率 75%"));
+    const [model] = print.filter(({value}) => value === "don't look");
+    assert.equal(model.color, "#969696");
+    assert.match(model.font, /RuRiRu Font/);
+    const guides = drawn.filter(({color}) => ["#69BFE5", "#E35B5B"].includes(color));
+    assert.deepEqual(guides.map(({color}) => color), ["#69BFE5", "#69BFE5", "#E35B5B", "#69BFE5"]);
+    assert.equal(guides[2].y, model.y);
+    assert.deepEqual(guides.map(({dash}) => dash.length > 0), [false, true, false, false]);
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;

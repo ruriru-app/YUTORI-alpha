@@ -303,6 +303,15 @@ function redoSlotForRegion(template, region) {
   return subquestion ? { problem, subquestion } : null;
 }
 
+export function practicePromptSource(template, question) {
+  if (question?.kind !== 'answer' || !Array.isArray(template?.pages)) return null;
+  const linked = redoSlotForRegion(template, question);
+  if (!linked) return null;
+  const { problem: { page }, subquestion: { x, y, w, h } } = linked;
+  const rect = { page, x, y, w, h };
+  return validPageRect(template.pages, rect) ? { page: template.pages[page], rect } : null;
+}
+
 export function directAnswerEntries(template) {
   const entries = questionRegions(template).map((question, index) => {
     const linked = redoSlotForRegion(template, question);
@@ -939,7 +948,7 @@ function directAnswerPanel(ctx, draft) {
     entries.length
       ? ctx.el('div', { class: 'table-wrap' }, ctx.el('table', { class: 'alpha-direct-answers' },
         ctx.el('thead', {}, ctx.el('tr', {}, ctx.el('th', { scope: 'col' }, '設問'),
-          ctx.el('th', { scope: 'col' }, '模範解答'))),
+          ctx.el('th', { scope: 'col' }, '模範解答'), ctx.el('th', { scope: 'col' }, '課題に載せる問題文'))),
         ctx.el('tbody', {}, entries.map(({ question, label }) => {
           const field = ctx.el('input', {
             type: 'text', value: question.answer ?? '', dir: 'auto', autocomplete: 'off',
@@ -947,7 +956,15 @@ function directAnswerPanel(ctx, draft) {
             'data-alpha-direct-answer': question.id,
           });
           field.addEventListener('input', () => { question.answer = field.value; });
-          return ctx.el('tr', {}, ctx.el('th', { scope: 'row' }, label), ctx.el('td', {}, field));
+          const promptField = ctx.el('input', {
+            type: 'text', value: question.practicePrompt ?? '', dir: 'auto', placeholder: '任意',
+            'aria-label': label + 'の課題に載せる問題文（任意）', 'data-alpha-direct-prompt': question.id,
+          });
+          promptField.addEventListener('input', () => {
+            if (promptField.value.trim()) question.practicePrompt = promptField.value;
+            else delete question.practicePrompt;
+          });
+          return ctx.el('tr', {}, ctx.el('th', { scope: 'row' }, label), ctx.el('td', {}, field), ctx.el('td', {}, promptField));
         }))))
       : ctx.el('p', { class: 'muted' }, '先に「問題登録」で解答欄の範囲を登録してください。'));
 }

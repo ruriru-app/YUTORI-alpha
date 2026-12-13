@@ -178,6 +178,7 @@ test('original sharing accepts a legacy source without a retained PDF and reject
   assert.equal(readTemplateShare(shared).pages[0].sourcePdf, undefined);
   assert.deepEqual(readTemplateShare(shared).criteria, []);
   assert.equal(readTemplateShare(shared).regions[0].practice, '旧語句');
+  assert.equal(Object.hasOwn(readTemplateShare(shared).regions[0], 'practicePrompt'), false);
   assert.throws(() => readTemplateShare('{'), /原本共有ファイル/);
   assert.throws(() => readTemplateShare(createBackup({ templates: [template], classes: [], sessions: [] })), /原本共有ファイル/);
   const broken = [
@@ -208,7 +209,8 @@ test('original sharing and backups preserve the selected answer registration met
   const page = { id: 'worksheet', width: 840, height: 1120, dataUrl: 'data:image/jpeg;base64,YQ==' };
   const modelPage = { ...page, id: 'model', dataUrl: 'data:image/png;base64,Yg==' };
   const original = { id: 'original', name: '架空の英単語テスト', pages: [page], practiceModelPages: [modelPage], regions: [
-    { id: 'answer', kind: 'answer', page: 0, ...bounds, answer: 'green tea', practiceModelRegion: { page: 0, ...bounds } },
+    { id: 'answer', kind: 'answer', page: 0, ...bounds, answer: 'green tea', practicePrompt: '緑茶',
+      practiceModelRegion: { page: 0, ...bounds } },
   ] };
 
   for (const mode of ['image', 'text']) {

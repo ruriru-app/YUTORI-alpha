@@ -628,7 +628,11 @@ button.alpha-original-range-move:active {
 }
 
 .alpha-direct-answers thead th:first-child {
-  width: 38%;
+  width: 27%;
+}
+
+.alpha-direct-answers thead th:nth-child(2) {
+  width: 33%;
 }
 
 .alpha-direct-answers tbody th {

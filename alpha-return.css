@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "RuRiRu Font";
+  src: url("./assets/fonts/ruriru/RuRiRuFontv2.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+}
+
 .return-workspace {
   display: grid;
   grid-template-columns: minmax(235px, 310px) minmax(0, 1fr);
