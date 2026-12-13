@@ -623,6 +623,13 @@ button.alpha-original-range-move:active {
 }
 
 
+.alpha-direct-answers-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .5rem;
+}
+
 .alpha-direct-answers {
   table-layout: fixed;
 }

@@ -942,30 +942,54 @@ function modelMoveBox(ctx, stage, rectangle, onMove, { label, number, selected =
   return { box, setRectangle };
 }
 
-function directAnswerPanel(ctx, draft) {
-  const entries = directAnswerEntries(draft);
-  return ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, '模範解答を直接入力'),
-    entries.length
+function directAnswerPanel(ctx, draft, isBusy) {
+  const answers = directAnswerEntries(draft).map(({ question, label }) => {
+    const field = ctx.el('input', {
+      type: 'text', value: question.answer ?? '', dir: 'auto', autocomplete: 'off',
+      autocapitalize: 'off', spellcheck: 'false', 'aria-label': label + 'の模範解答',
+      'data-alpha-direct-answer': question.id,
+    });
+    field.addEventListener('input', () => {
+      question.answer = field.value;
+      refreshClearButton();
+    });
+    const promptField = ctx.el('input', {
+      type: 'text', value: question.practicePrompt ?? '', dir: 'auto', placeholder: '任意',
+      'aria-label': label + 'の課題に載せる問題文（任意）', 'data-alpha-direct-prompt': question.id,
+    });
+    promptField.addEventListener('input', () => {
+      if (promptField.value.trim()) question.practicePrompt = promptField.value;
+      else delete question.practicePrompt;
+    });
+    const row = ctx.el('tr', {}, ctx.el('th', { scope: 'row' }, label), ctx.el('td', {}, field), ctx.el('td', {}, promptField));
+    return { question, field, row };
+  });
+
+  const clear = ctx.el('button', {
+    type: 'button', class: 'danger', 'data-alpha-clear-direct-answers': '', onclick() {
+      if (isBusy() || clear.disabled || !globalThis.confirm(
+        '直接入力した模範解答をすべて削除しますか？\n「原本を保存」を押すと反映されます。')) return;
+      for (const { question, field } of answers) {
+        if (field.value === '') continue;
+        question.answer = '';
+        field.value = '';
+      }
+      refreshClearButton();
+      answers[0]?.field.focus?.({ preventScroll: true });
+    },
+  }, '模範解答を一括削除');
+  function refreshClearButton() {
+    clear.disabled = !answers.some(({ field }) => field.value !== '');
+  }
+  refreshClearButton();
+
+  return ctx.el('section', { class: 'panel stack' },
+    ctx.el('header', { class: 'alpha-direct-answers-heading' }, ctx.el('h2', {}, '模範解答を直接入力'), clear),
+    answers.length
       ? ctx.el('div', { class: 'table-wrap' }, ctx.el('table', { class: 'alpha-direct-answers' },
         ctx.el('thead', {}, ctx.el('tr', {}, ctx.el('th', { scope: 'col' }, '設問'),
           ctx.el('th', { scope: 'col' }, '模範解答'), ctx.el('th', { scope: 'col' }, '課題に載せる問題文'))),
-        ctx.el('tbody', {}, entries.map(({ question, label }) => {
-          const field = ctx.el('input', {
-            type: 'text', value: question.answer ?? '', dir: 'auto', autocomplete: 'off',
-            autocapitalize: 'off', spellcheck: 'false', 'aria-label': label + 'の模範解答',
-            'data-alpha-direct-answer': question.id,
-          });
-          field.addEventListener('input', () => { question.answer = field.value; });
-          const promptField = ctx.el('input', {
-            type: 'text', value: question.practicePrompt ?? '', dir: 'auto', placeholder: '任意',
-            'aria-label': label + 'の課題に載せる問題文（任意）', 'data-alpha-direct-prompt': question.id,
-          });
-          promptField.addEventListener('input', () => {
-            if (promptField.value.trim()) question.practicePrompt = promptField.value;
-            else delete question.practicePrompt;
-          });
-          return ctx.el('tr', {}, ctx.el('th', { scope: 'row' }, label), ctx.el('td', {}, field), ctx.el('td', {}, promptField));
-        }))))
+        ctx.el('tbody', {}, answers.map(({ row }) => row))))
       : ctx.el('p', { class: 'muted' }, '先に「問題登録」で解答欄の範囲を登録してください。'));
 }
 
@@ -1899,7 +1923,7 @@ export function renderTemplate(ctx, id) {
     const pagePanel = !isModelRegistration && draft.pages.length ? makePagePanel() : null;
     const modelOverview = isModelRegistration && modelMode === 'image' && draft.practiceModelPages?.length
       ? teacherModelOverview(ctx, draft, pageIndex, modelOverviewState) : null;
-    const directAnswers = isModelRegistration && modelMode === 'text' ? directAnswerPanel(ctx, draft) : null;
+    const directAnswers = isModelRegistration && modelMode === 'text' ? directAnswerPanel(ctx, draft, () => busy) : null;
     refreshBasicChoices = () => pagePanel?.refreshBasicTargets(basicTarget);
 
     function activateTab(key) {

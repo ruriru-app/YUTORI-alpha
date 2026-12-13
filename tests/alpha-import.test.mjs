@@ -931,6 +931,63 @@ test('edits model spellings in registered question order and preserves both meth
   assert.equal(promptField('q2').value, '私は大丈夫です。');
 });
 
+test('clears only written model answers on the current copy and applies the change when saved', async (t) => {
+  const modelPage = { ...originalPage, id: 'teacher-model' };
+  const bounds = { x: .2, y: .3, w: .15, h: .1 };
+  const original = {
+    id: 'source', name: '単語テスト', subject: '英語', grade: '6', criteria: ['知識'],
+    pages: [originalPage, { ...originalPage, id: 'back' }], practiceModelPages: [modelPage],
+    regions: [
+      { ...bounds, id: 'q1', kind: 'answer', page: 0, answer: 'bread', practicePrompt: 'パン',
+        practice: true, practiceText: 'Bread', practiceModelRegion: { ...bounds, page: 0 }, points: 2, criterion: '知識' },
+      { ...bounds, id: 'q2', kind: 'answer', page: 1, answer: 'frog', practicePrompt: 'カエル',
+        practiceModelRegion: null, points: 2, criterion: '知識' },
+    ],
+  };
+  const copy = flow.duplicateTemplate(original, 'copy');
+  const context = viewContext({ templates: [original, copy], sessions: [] });
+  const clearButton = () => control(context, 'button', '模範解答を一括削除');
+  const mode = (key) => context.root.find((node) => node.attrs['data-alpha-answer-mode'] === key);
+  const fields = (key) => ['q1', 'q2'].map((id) =>
+    context.root.find((node) => node.attrs['data-alpha-direct-' + key] === id));
+
+  const previousConfirm = globalThis.confirm;
+  t.after(() => {
+    if (previousConfirm === undefined) delete globalThis.confirm;
+    else globalThis.confirm = previousConfirm;
+  });
+  renderTemplate(context, copy.id);
+  await openModelRegistration(context);
+  assert.equal(clearButton(), null);
+  await mode('text').fire('click');
+  assert.equal(clearButton().disabled, false);
+  let warning;
+  globalThis.confirm = (message) => { warning = message; return false; };
+  await clearButton().fire('click');
+  assert.match(warning, /すべて削除しますか/);
+  assert.deepEqual(fields('answer').map(({ value }) => value), ['bread', 'frog']);
+
+  globalThis.confirm = () => true;
+  await clearButton().fire('click');
+  assert.equal(clearButton().disabled, true);
+  assert.deepEqual(fields('answer').map(({ value }) => value), ['', '']);
+  assert.deepEqual(fields('prompt').map(({ value }) => value), ['パン', 'カエル']);
+  assert.equal(context.saved, undefined);
+  assert.deepEqual(copy.regions.map(({ answer }) => answer), ['bread', 'frog']);
+  const [first] = fields('answer');
+  first.value = 'toast';
+  await first.fire('input');
+  assert.equal(clearButton().disabled, false);
+  await control(context, 'button', '原本を保存').fire('click');
+
+  const [source, savedCopy] = context.state.templates;
+  assert.deepEqual(source.regions.map(({ answer }) => answer), ['bread', 'frog']);
+  assert.deepEqual(savedCopy.regions, [
+    { ...copy.regions[0], answer: 'toast' }, { ...copy.regions[1], answer: '' },
+  ]);
+  assert.deepEqual(savedCopy.practiceModelPages, [modelPage]);
+});
+
 test('uses only the linked small-question crop from the original as a practice prompt', () => {
   const crop = { x: .2, y: .3, w: .15, h: .1 };
   const front = { id: 'original-front' };
