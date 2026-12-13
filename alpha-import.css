@@ -623,6 +623,23 @@ button.alpha-original-range-move:active {
 }
 
 
+.alpha-direct-answers {
+  table-layout: fixed;
+}
+
+.alpha-direct-answers thead th:first-child {
+  width: 38%;
+}
+
+.alpha-direct-answers tbody th {
+  overflow-wrap: anywhere;
+}
+
+.alpha-direct-answers input {
+  width: 100%;
+  min-width: 0;
+}
+
 .alpha-import-model-overview {
   min-width: 0;
 }

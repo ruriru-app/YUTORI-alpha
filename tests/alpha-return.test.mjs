@@ -83,6 +83,61 @@ test("a partial-credit question appears in kanji practice only when requested", 
   ]);
 });
 
+test("directly registered spellings form an individual reverse with exact text and optional partial credit", async () => {
+  const {makeReturnPlan, practiceItems} = await moduleUnderTest();
+  const english = {
+    ...template, answerRegistrationMode: "text",
+    regions: [
+      {...template.regions[0], answer: "Look up", practiceText: "古い画像用の語句"},
+      {...template.regions[1], answer: "don't"},
+    ],
+  };
+  const active = {...session, template: english, cohorts: [{...cohort, rows: [mixed, full]}]};
+  const plan = makeReturnPlan(active, {practice: true});
+  assert.deepEqual(plan.map(page => [page.kind, page.row.studentId, page.side, page.pages]), [
+    ["test", "a1", 1, [0, 1]], ["practice", "a1", 2, []],
+    ["test", "b1", 1, [0, 1]], ["blank", "b1", 2, []],
+  ]);
+  assert.equal(plan[1].practiceFormat, "text");
+  assert.deepEqual(plan[1].practice, [{id: "q1", label: "問1", text: "Look up"}]);
+  assert.deepEqual(practiceItems(english, mixed, {includePartial: true, excludedIds: new Set(["q1"])}), [
+    {id: "q2", label: "問2", text: "don't"},
+  ]);
+});
+
+test("word practice prints one whole spelling and the requested blank spaces without cropping a scan", async () => {
+  const {renderReturnPage} = await moduleUnderTest();
+  const previousDocument = globalThis.document;
+  const print = [];
+  const drawn = [];
+  const drawing = {
+    save() {}, restore() {}, scale() {}, fillRect() {}, strokeRect() {}, beginPath() {}, setLineDash() {},
+    fillText(value) { print.push(value); },
+    lineTo(x, y) { drawn.push([x, y]); },
+    moveTo() {}, stroke() {},
+  };
+  globalThis.document = {createElement: () => ({getContext: () => drawing})};
+  try {
+    const {warnings} = await renderReturnPage(
+      {media: {crop() { assert.fail("text practice should not crop a scan"); }}},
+      {template: {...template, answerRegistrationMode: "text"}},
+      {kind: "practice", practiceFormat: "text", widthMm: 210, heightMm: 297, cohort, row: mixed,
+        practice: [{id: "q1", label: "表の大問1 小問2", text: "don't look"}]},
+      {practiceRepetitions: 2},
+    );
+    assert.deepEqual(warnings, []);
+    assert.ok(print.includes("書き直し課題"));
+    assert.ok(print.includes("表の大問1 小問2"));
+    assert.equal(print.filter(text => text === "don't look").length, 1);
+    assert.equal(drawn.length, 4);
+    assert.equal(drawn[0][1], drawn[1][1]);
+    assert.equal(drawn[2][1], drawn[3][1]);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
 test("page and criterion selections correctly narrow scores without counting score boxes", async () => {
   const {scoreForRegion} = await moduleUnderTest();
   assert.deepEqual(scoreForRegion(template, mixed, {criterion: "", scope: ""}), {points: 2.5, max: 10});

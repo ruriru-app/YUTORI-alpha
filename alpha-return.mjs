@@ -1,4 +1,4 @@
-import {practiceModelSource, validPageRect} from "./alpha-import.mjs";
+import {directAnswerEntries, practiceModelSource, validPageRect} from "./alpha-import.mjs";
 import {questionRegions, studentResult} from "./alpha-grading.mjs";
 import {drawAnswerAnnotation} from "./alpha-annotations.mjs";
 
@@ -75,7 +75,10 @@ function completeStudents(session) {
 
 export function practiceItems(template, row, {includePartial = false, selectedIds, excludedIds = new Set()} = {}) {
   const selected = selectedIds == null ? null : new Set(selectedIds);
-  return questionRegions(template).flatMap((question, index) => {
+  const textPractice = template?.answerRegistrationMode === "text";
+  const entries = textPractice ? directAnswerEntries(template) : questionRegions(template)
+    .map((question, index) => ({question, label: question.label || String(index + 1)}));
+  return entries.flatMap(({question, label}) => {
     if ((selected && !selected.has(question.id)) || excludedIds.has(question.id)) return [];
     const mark = row.grades?.[question.id]?.mark;
     if (mark !== "ng" && !(includePartial && mark === "partial")) return [];
@@ -83,9 +86,10 @@ export function practiceItems(template, row, {includePartial = false, selectedId
     const custom = question.practiceText ?? question.practice;
     const practice = typeof custom === "string" ? custom.trim() : "";
     const answer = String(question.answer ?? "").trim();
-    const text = practice || (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(answer) ? answer : "");
+    const text = textPractice ? answer
+      : practice || (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(answer) ? answer : "");
     if (!text) return [];
-    return [{id: question.id, label: question.label || String(index + 1), text}];
+    return [{id: question.id, label, text}];
   });
 }
 
@@ -461,7 +465,8 @@ export function makeReturnPlan(session, options = {}) {
         excludedIds: options.excludedPracticeByStudent?.get(student.key),
       });
       const {widthMm, heightMm} = plan[0];
-      plan.push({...student, kind: items.length ? "practice" : "blank", pages: [], side: 2, widthMm, heightMm, practice: items});
+      plan.push({...student, kind: items.length ? "practice" : "blank", pages: [], side: 2, widthMm, heightMm, practice: items,
+        ...(session.template.answerRegistrationMode === "text" ? {practiceFormat: "text"} : {})});
     } else if (options.pairDuplex && groupSize === 1 && plan.length > 1 && plan.length % 2) {
       const {widthMm, heightMm} = plan.at(-1);
       plan.push({...student, kind: "blank", pages: [], side: plan.length + 1, widthMm, heightMm});
@@ -1033,6 +1038,62 @@ async function drawPractice(drawing, descriptor, density, warnings, options, ctx
   if (layout.overflow) warnings.push("漢字練習が裏面に収まりません。マスを小さくするか、練習回数や掲載する語句を減らしてください。");
 }
 
+function drawTextPractice(drawing, descriptor, density, warnings, {practiceRepetitions}) {
+  const {widthMm, heightMm, row, cohort, practice} = descriptor;
+  const margin = Math.min(13, Math.min(widthMm, heightMm) * 0.065);
+  const contentWidth = widthMm - margin * 2;
+  const labelWidth = Math.min(42, contentWidth * 0.42);
+  const repetitions = practiceRepetitions ?? 3;
+  const lineHeight = 8;
+  const lineGap = 5;
+  const wordHeight = 7;
+  let y = margin + 22;
+
+  drawing.save();
+  drawing.scale(density, density);
+  drawing.fillStyle = "#222c33";
+  drawing.textBaseline = "top";
+  drawing.font = "700 5.2px " + printFont;
+  drawing.fillText("書き直し課題", margin, margin, contentWidth);
+  drawing.font = "3.35px " + printFont;
+  drawing.fillText(groupLabel(cohort, row), margin, margin + 8, contentWidth);
+  drawing.fillText("手本を見て、空いている行に書きましょう。", margin, margin + 14, contentWidth);
+
+  for (const {label, text} of practice) {
+    const writingWidth = Math.max(24, Array.from(text).length * 3.2 + 4);
+    const linesAcross = Math.min(repetitions, Math.max(1, Math.floor((contentWidth + lineGap) / (writingWidth + lineGap))));
+    const lineWidth = (contentWidth - (linesAcross - 1) * lineGap) / linesAcross;
+    const height = wordHeight + Math.ceil(repetitions / linesAcross) * lineHeight;
+    if (y + height > heightMm - margin) {
+      warnings.push("書き直し課題が裏面に収まりません。練習回数や掲載する語句を減らしてください。");
+      break;
+    }
+
+    drawing.fillStyle = "#41515e";
+    drawing.font = "600 3.35px " + printFont;
+    drawing.fillText(label, margin, y + .8, labelWidth - 3);
+    drawing.fillStyle = "#222c33";
+    drawing.font = "600 4.7px " + printFont;
+    drawing.fillText(text, margin + labelWidth, y, contentWidth - labelWidth);
+
+    drawing.lineWidth = .2;
+    for (const [offset, color, dash] of [[-2.8, "#9eabb4", [0.6, 0.7]], [0, "#50606d", []]]) {
+      drawing.strokeStyle = color;
+      drawing.setLineDash(dash);
+      drawing.beginPath();
+      for (let index = 0; index < repetitions; index += 1) {
+        const x = margin + (index % linesAcross) * (lineWidth + lineGap);
+        const baseline = y + wordHeight + (Math.floor(index / linesAcross) + 1) * lineHeight - 1.2 + offset;
+        drawing.moveTo(x, baseline);
+        drawing.lineTo(x + lineWidth, baseline);
+      }
+      drawing.stroke();
+    }
+    y += height + 3;
+  }
+  drawing.restore();
+}
+
 function selectedRegion(template, kind, id) {
   const regions = (template.regions ?? []).filter(region => region.kind === kind);
   return id ? regions.find(region => region.id === id) : regions[0];
@@ -1192,7 +1253,10 @@ export async function renderReturnPage(ctx, session, descriptor, options = {}) {
   drawing.fillRect(0, 0, canvas.width, canvas.height);
   const warnings = [];
 
-  if (descriptor.kind === "practice") await drawPractice(drawing, descriptor, density, warnings, options, ctx, session.template);
+  if (descriptor.kind === "practice") {
+    if (descriptor.practiceFormat === "text") drawTextPractice(drawing, descriptor, density, warnings, options);
+    else await drawPractice(drawing, descriptor, density, warnings, options, ctx, session.template);
+  }
   if (descriptor.kind === "redo") {
     await drawRedo(ctx, drawing, canvas, descriptor, session.template, warnings, options.suppressRedoOverflowWarnings);
   }
@@ -1256,7 +1320,7 @@ async function jpegFrom(canvas) {
 }
 
 function returnPageLabel(page) {
-  if (page.kind === "practice") return "漢字練習・裏面";
+  if (page.kind === "practice") return page.practiceFormat === "text" ? "書き直し課題・裏面" : "漢字練習・裏面";
   if (page.kind === "redo") return "解き直し・裏面";
   if (page.kind === "blank") return "白紙";
   if (page.pages.length === 2) return page.pages.map(index => index + 1).join("・") + "ページ（2 in 1）";
@@ -1324,6 +1388,7 @@ export function renderIndividual(ctx, sessionId) {
   const modelQuestions = questionRegions(template).filter(question => String(question.answer ?? "").trim());
   const modelRegions = (template.regions ?? []).filter(region => region.kind === "model");
   const statsRegions = (template.regions ?? []).filter(region => region.kind === "stats");
+  const textPractice = template.answerRegistrationMode === "text";
   const redoSections = redoSectionChoices(template);
   const canRedo = redoSections.length > 0;
   const paperSettings = new Map([["duplex", suggestedPaperSettings(template.pages, "duplex")]]);
@@ -1401,12 +1466,12 @@ export function renderIndividual(ctx, sessionId) {
     refresh(null, true);
   });
   const practiceControls = el("div", {class: "return-setting-details", hidden: true}, partialChoice,
-    field("書字方向", selectControl([["vertical", "縦書き"], ["horizontal", "横書き"]], value => {
+    textPractice ? null : field("書字方向", selectControl([["vertical", "縦書き"], ["horizontal", "横書き"]], value => {
       options.practiceDirection = value;
       refresh(null, true);
     })),
-    field("マスの大きさ（mm）", practiceNumber("practiceCellMm", 5, 24, 0.5)),
-    field("語句ごとの練習回数", practiceNumber("practiceRepetitions", 1, 20, 1)),
+    textPractice ? null : field("マスの大きさ（mm）", practiceNumber("practiceCellMm", 5, 24, 0.5)),
+    field("語句ごとの練習回数", practiceNumber("practiceRepetitions", 1, 20, 1, textPractice ? "3" : undefined)),
     el("p", {class: "muted"}, "練習回数に手本は含まれません。"));
   const modelChoice = modelRegions.length && modelQuestions.length
     ? regionChoice(modelRegions, value => {
@@ -1468,10 +1533,10 @@ export function renderIndividual(ctx, sessionId) {
     backStatistic("学年平均を載せる", "grade-average", "redoGradeAverage"),
     backStatistic("掲載する小問の正答率を載せる", "correct-rate", "redoCorrectRate"));
   const redoHint = el("p", {class: "muted"}, "解き直しは裏面1ページに番号順で載せます。2列・3列では、左の列から順に読みます。");
-  const practiceChoice = checkChoice("漢字練習を裏面に付ける", false, value => {
+  const practiceChoice = checkChoice(textPractice ? "書き直し課題を裏面に付ける" : "漢字練習を裏面に付ける", false, value => {
     options.practice = value;
     refresh(null, value);
-  });
+  }, textPractice ? {"data-alpha-practice-back": "text"} : {});
   const optionsForm = el("aside", {class: "panel return-settings"},
     el("section", {class: "return-setting"},
       el("h2", {}, "用紙と面付け"),
@@ -1506,7 +1571,7 @@ export function renderIndividual(ctx, sessionId) {
         field("統計の範囲", statsScope), field("統計の印字欄", statsChoice)) : null,
       !modelChoice && !statsChoice ? el("p", {class: "muted"}, "この原本には、模範解答や統計を印字できる欄がありません。") : null),
     template.pages.length <= 2 ? el("section", {class: "return-setting"},
-      el("h2", {}, "個別の漢字練習"),
+      el("h2", {}, textPractice ? "個別の書き直し課題" : "個別の漢字練習"),
       practiceChoice,
       practiceControls) : null);
   const preview = el("section", {class: "panel return-preview"},
@@ -1680,8 +1745,8 @@ export function renderIndividual(ctx, sessionId) {
     refresh(null, true);
   }
 
-  function practiceNumber(key, min, max, step) {
-    return el("input", {type: "number", min, max, step, placeholder: "自動", onchange: ({target}) => {
+  function practiceNumber(key, min, max, step, placeholder = "自動") {
+    return el("input", {type: "number", min, max, step, placeholder, onchange: ({target}) => {
       if (!target.validity.valid) {
         ctx.message(min + "〜" + max + "の範囲で入力してください。" + (step === 1 ? "整数で指定できます。" : "0.5 mm刻みで指定できます。"), true);
         target.value = options[key] ?? "";

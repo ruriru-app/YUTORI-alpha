@@ -866,6 +866,54 @@ test('registers, previews and saves a teacher model with an adjusted cutout', as
   assert.equal(flow.practiceModelSource(session.template, session.template.regions[0]).page.id, 'teacher-second');
 });
 
+test('edits model spellings in registered question order and preserves both methods when switching', async () => {
+  const front = { id: 'major-front', page: 0, label: '表の大問1',
+    subquestions: [{ id: 'one', label: '小問1' }, { id: 'two', label: '小問2' }] };
+  const back = { id: 'major-back', page: 1, label: '裏の大問2', subquestions: [{ id: 'three', label: '小問1' }] };
+  const answer = (id, problem, slot, spelling) => ({ id, page: problem.page, kind: 'answer',
+    x: .2, y: .3, w: .15, h: .1, points: 2, criterion: '', answer: spelling,
+    redoProblemId: problem.id, redoSubquestionId: slot.id });
+  const first = answer('q1', front, front.subquestions[0], 'ten');
+  const second = answer('q2', front, front.subquestions[1], '');
+  const third = answer('q3', back, back.subquestions[0], 'Monday');
+  const modelPage = { ...originalPage, id: 'model' };
+  const template = { id: 'test', name: '英単語', subject: '英語', grade: '', criteria: [],
+    pages: [originalPage, { ...originalPage, id: 'back' }], redoProblems: [back, front],
+    regions: [third, second, first], practiceModelPages: [modelPage] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  const mode = (key) => context.root.find((node) => node.attrs['data-alpha-answer-mode'] === key);
+  const spellingField = (id) => context.root.find((node) => node.attrs['data-alpha-direct-answer'] === id);
+  const imageFile = () => context.root.find((node) => 'data-alpha-practice-model-pdf' in node.attrs);
+
+  renderTemplate(context, template.id);
+  await openModelRegistration(context);
+  assert.equal(mode('image')?.attrs['aria-pressed'], 'true');
+  assert.ok(imageFile());
+  await mode('text').fire('click');
+  assert.equal(mode('text').attrs['aria-pressed'], 'true');
+  assert.equal(imageFile(), null);
+  const rows = context.root.find((node) => node.tag === 'tbody').children;
+  assert.deepEqual(rows.map((row) => row.textContent), ['表の大問1 小問1', '表の大問1 小問2', '裏の大問2 小問1']);
+  assert.equal(spellingField('q1').value, 'ten');
+  spellingField('q2').value = "I'm OK.";
+  await spellingField('q2').fire('input');
+  await mode('image').fire('click');
+  assert.ok(imageFile());
+  assert.equal(spellingField('q2'), null);
+  await mode('text').fire('click');
+  assert.equal(spellingField('q2').value, "I'm OK.");
+  await control(context, 'button', '原本を保存').fire('click');
+
+  const [saved] = context.state.templates;
+  assert.equal(saved.answerRegistrationMode, 'text');
+  assert.deepEqual(saved.practiceModelPages, [modelPage]);
+  assert.deepEqual(saved.regions.map(({ id, answer }) => [id, answer]), [['q3', 'Monday'], ['q2', "I'm OK."], ['q1', 'ten']]);
+  renderTemplate(context, saved.id);
+  await openModelRegistration(context);
+  assert.equal(mode('text').attrs['aria-pressed'], 'true');
+  assert.equal(spellingField('q2').value, "I'm OK.");
+});
+
 test('uses grading numbers on narrow model boxes and previews only the selected cutout after movement', async () => {
   const first = { id: 'front-1', kind: 'answer', label: '表の大問1 小問1', page: 0, x: .2, y: .25, w: .025, h: .06 };
   const second = { ...first, id: 'front-2', label: '表の大問1 小問2', x: .4 };

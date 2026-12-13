@@ -303,6 +303,27 @@ function redoSlotForRegion(template, region) {
   return subquestion ? { problem, subquestion } : null;
 }
 
+export function directAnswerEntries(template) {
+  const entries = questionRegions(template).map((question, index) => {
+    const linked = redoSlotForRegion(template, question);
+    if (linked) {
+      const { problem, subquestion } = linked;
+      return {
+        question, label: redoRegistrationLabel(template, problem) + ' ' + subquestion.label,
+        major: redoDisplayNumber(template, problem), minor: redoSubquestions(problem).indexOf(subquestion),
+      };
+    }
+    const number = '問' + (index + 1);
+    const custom = question.label && question.label !== number && question.label !== String(index + 1) ? question.label : '';
+    return {
+      question, label: custom ? number + ' · ' + custom : number,
+      major: Number.MAX_SAFE_INTEGER, minor: index,
+    };
+  });
+  return entries.sort((a, b) => a.major - b.major || a.minor - b.minor)
+    .map(({ question, label }) => ({ question, label }));
+}
+
 function redoCriterionChoice(problem, subquestion, answer) {
   if (subquestion.criterion != null) return subquestion.criterion;
   return problem.criterion == null ? answer?.criterion ?? '' : '';
@@ -910,6 +931,25 @@ function modelMoveBox(ctx, stage, rectangle, onMove, { label, number, selected =
   setBoxPosition(box, rectangle);
   const setRectangle = attachBoxMove(stage, box, rectangle, onMove);
   return { box, setRectangle };
+}
+
+function directAnswerPanel(ctx, draft) {
+  const entries = directAnswerEntries(draft);
+  return ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, '模範解答を直接入力'),
+    entries.length
+      ? ctx.el('div', { class: 'table-wrap' }, ctx.el('table', { class: 'alpha-direct-answers' },
+        ctx.el('thead', {}, ctx.el('tr', {}, ctx.el('th', { scope: 'col' }, '設問'),
+          ctx.el('th', { scope: 'col' }, '模範解答'))),
+        ctx.el('tbody', {}, entries.map(({ question, label }) => {
+          const field = ctx.el('input', {
+            type: 'text', value: question.answer ?? '', dir: 'auto', autocomplete: 'off',
+            autocapitalize: 'off', spellcheck: 'false', 'aria-label': label + 'の模範解答',
+            'data-alpha-direct-answer': question.id,
+          });
+          field.addEventListener('input', () => { question.answer = field.value; });
+          return ctx.el('tr', {}, ctx.el('th', { scope: 'row' }, label), ctx.el('td', {}, field));
+        }))))
+      : ctx.el('p', { class: 'muted' }, '先に「問題登録」で解答欄の範囲を登録してください。'));
 }
 
 function teacherModelOverview(ctx, draft, sourcePage, state) {
@@ -1634,9 +1674,8 @@ export function renderTemplate(ctx, id, { copyFromId } = {}) {
       empty: '漢字練習のお手本にする模範解答PDFを読み込みます。',
       apply: (pages) => replacePracticeModelPages(draft, pages),
     });
-    if (source && questionRegions(draft).some(({ answer, practiceText, practice }) =>
-      answer || practiceText || typeof practice === 'string')) {
-      teacherPanel.append(ctx.el('p', { class: 'muted' }, '文字で登録した模範解答や練習語句は「問題登録」で変更できます。'));
+    if (source && questionRegions(draft).some(({ answer }) => String(answer ?? '').trim())) {
+      teacherPanel.append(ctx.el('p', { class: 'muted' }, '文字で登録した模範解答は「直接入力」で確認できます。'));
     }
     if (draft.practiceModelPages?.length) {
       teacherPanel.append(action(ctx, '模範解答PDFを外す', () => {
@@ -1830,9 +1869,23 @@ export function renderTemplate(ctx, id, { copyFromId } = {}) {
       setRegion(regionId) { rangeCopy = null; activeTarget = null; basicTarget = null; selectedId = regionId; paint(); },
     });
     const isModelRegistration = registrationSection === 'model';
+    const modelMode = draft.answerRegistrationMode === 'text' ? 'text' : 'image';
+    const modelChoices = isModelRegistration && ctx.el('section', { class: 'panel stack' },
+      ctx.el('h2', {}, '登録方法'),
+      ctx.el('div', { class: 'toolbar', role: 'group', 'aria-label': '模範解答の登録方法' },
+        ...[['image', '画像で登録'], ['text', '直接入力']].map(([key, label]) => ctx.el('button', {
+          type: 'button', class: key === modelMode ? 'primary' : '', 'aria-pressed': String(key === modelMode),
+          'data-alpha-answer-mode': key, onclick() {
+            if (busy || key === modelMode) return;
+            draft.answerRegistrationMode = key;
+            paint();
+            registrationHost.querySelector?.(`[data-alpha-answer-mode="${key}"]`)?.focus({ preventScroll: true });
+          },
+        }, label))));
     const pagePanel = !isModelRegistration && draft.pages.length ? makePagePanel() : null;
-    const modelOverview = isModelRegistration && draft.practiceModelPages?.length
+    const modelOverview = isModelRegistration && modelMode === 'image' && draft.practiceModelPages?.length
       ? teacherModelOverview(ctx, draft, pageIndex, modelOverviewState) : null;
+    const directAnswers = isModelRegistration && modelMode === 'text' ? directAnswerPanel(ctx, draft) : null;
     refreshBasicChoices = () => pagePanel?.refreshBasicTargets(basicTarget);
 
     function activateTab(key) {
@@ -1877,9 +1930,9 @@ export function renderTemplate(ctx, id, { copyFromId } = {}) {
       registrationPanel('basic', metadata, originalPanel, pagePanel?.basicControls, criteria),
       registrationPanel('questions', pagePanel?.questionPageControl && pageChoice, registration,
         pagePanel?.questionControls && pageFields),
-      registrationPanel('model', teacherPanel, modelOverview?.controls));
+      registrationPanel('model', modelChoices, modelMode === 'image' && teacherPanel, modelOverview?.controls));
     const preview = ctx.el('div', { class: 'alpha-import-preview-host' },
-      modelOverview?.panel ?? pagePanel?.content ?? ctx.el('section', { class: 'panel' },
+      directAnswers ?? modelOverview?.panel ?? pagePanel?.content ?? ctx.el('section', { class: 'panel' },
         ctx.el('p', { class: 'muted' }, isModelRegistration
           ? '模範解答PDFを登録すると、ここで切り出し範囲を確認できます。'
           : '原本PDFを登録すると、ここで範囲を指定できます。')));

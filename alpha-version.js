@@ -1,1 +1,1 @@
-globalThis.YUTORI_ALPHA_VERSION = "v1.5.47";
+globalThis.YUTORI_ALPHA_VERSION = "v1.5.48";

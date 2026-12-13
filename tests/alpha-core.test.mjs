@@ -174,6 +174,7 @@ test('original sharing accepts a legacy source without a retained PDF and reject
     regions: [{ id: 'older-q', kind: 'answer', page: 0, x: 0, y: 0, w: .3, h: .3, practice: '旧語句' }] };
   const shared = createTemplateShare(template);
   assert.equal(readTemplateShare(shared).name, template.name);
+  assert.equal(Object.hasOwn(readTemplateShare(shared), 'answerRegistrationMode'), false);
   assert.equal(readTemplateShare(shared).pages[0].sourcePdf, undefined);
   assert.deepEqual(readTemplateShare(shared).criteria, []);
   assert.equal(readTemplateShare(shared).regions[0].practice, '旧語句');
@@ -181,6 +182,7 @@ test('original sharing accepts a legacy source without a retained PDF and reject
   assert.throws(() => readTemplateShare(createBackup({ templates: [template], classes: [], sessions: [] })), /原本共有ファイル/);
   const broken = [
     archive => { archive.version = 2; },
+    archive => { archive.metadata.answerRegistrationMode = 'unknown'; },
     archive => { archive.assets = []; },
     archive => { archive.assets.push(['unexpected', 'data:image/jpeg;base64,Yg==']); },
     archive => { archive.assets.push(archive.assets[0]); },
@@ -198,6 +200,29 @@ test('original sharing accepts a legacy source without a retained PDF and reject
     assert.throws(() => readTemplateShare(JSON.stringify(archive)), /原本共有ファイル/);
   }
   assert.throws(() => readTemplateShare(shared, () => 'one'), /原本共有ファイル/);
+});
+
+test('original sharing and backups preserve the selected answer registration method and both answer forms', async () => {
+  const { createBackup, createTemplateShare, readTemplateShare, restoreBackup } = await import('../alpha-store.mjs');
+  const bounds = { x: .1, y: .2, w: .3, h: .1 };
+  const page = { id: 'worksheet', width: 840, height: 1120, dataUrl: 'data:image/jpeg;base64,YQ==' };
+  const modelPage = { ...page, id: 'model', dataUrl: 'data:image/png;base64,Yg==' };
+  const original = { id: 'original', name: '架空の英単語テスト', pages: [page], practiceModelPages: [modelPage], regions: [
+    { id: 'answer', kind: 'answer', page: 0, ...bounds, answer: 'green tea', practiceModelRegion: { page: 0, ...bounds } },
+  ] };
+
+  for (const mode of ['image', 'text']) {
+    const template = { ...original, id: mode + '-original', answerRegistrationMode: mode };
+    const imported = readTemplateShare(createTemplateShare(template));
+    assert.equal(imported.answerRegistrationMode, mode);
+    assert.equal(imported.practiceModelPages[0].dataUrl, modelPage.dataUrl);
+    assert.deepEqual(imported.regions, template.regions);
+
+    const state = { templates: [original, template], classes: [], sessions: [
+      { id: 'grading-record', template, cohorts: [] },
+    ] };
+    assert.deepEqual(restoreBackup(createBackup(state)), state);
+  }
 });
 
 test('adjusting a scan carries annotations to the same handwriting', async () => {
