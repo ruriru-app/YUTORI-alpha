@@ -106,6 +106,8 @@ img,canvas {max-width:100%}
 }
 .template-card h2,.template-hidden-list li > div {overflow-wrap:anywhere}
 .template-card button,.template-hidden-list button {font-size:.875rem;padding:.42rem .45rem}
+.template-card-head > h2 {line-height:1.25}
+.template-card-head > button {min-height:1.5rem;padding-block:0;margin-block-start:-.25rem}
 .template-card-share-actions {
   display:grid;grid-template-columns:max-content minmax(0,max-content);align-items:stretch;gap:.4rem;
 }

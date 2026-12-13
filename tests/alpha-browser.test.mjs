@@ -454,9 +454,13 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
       const card=document.querySelector('[data-alpha-template-card=template]');
       const duplicate=card.querySelector('[data-alpha-duplicate-template]').getBoundingClientRect();
       const share=card.querySelector('[data-alpha-share-original]').getBoundingClientRect();
-      const heading=card.querySelector('h2').getBoundingClientRect();
+      const title=card.querySelector('h2');
+      const heading=title.getBoundingClientRect();
+      const firstLineBottom=heading.top+parseFloat(getComputedStyle(title).lineHeight);
       const remove=card.querySelector('[data-alpha-delete-template]').getBoundingClientRect();
-      return duplicate.top===share.top && duplicate.right<share.left && heading.top===remove.top && heading.right<remove.left;
+      return duplicate.top===share.top && duplicate.right<share.left && heading.right<remove.left
+        && remove.height<duplicate.height && remove.top<heading.top
+        && Math.abs(remove.bottom-firstLineBottom)<=4;
     })()`),true);
     await evaluate("document.querySelector('[data-alpha-hide-template=template]').click()");
     await until(()=>evaluate("Boolean(document.querySelector('[data-alpha-hidden-templates][open] [data-alpha-restore-template=template]'))"),
