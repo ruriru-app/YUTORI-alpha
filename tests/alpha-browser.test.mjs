@@ -445,13 +445,49 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     assert.notEqual(copied.id, 'template');
     assert.deepEqual({sourceName:copied.sourceName, points:copied.points, hasCopiedGrading:copied.hasCopiedGrading},
       {sourceName:'漢字まとめ', points:5, hasCopiedGrading:false});
-    await evaluate(`document.querySelector('[data-alpha-duplicate-template="${copied.id}"]').closest('.template-card').querySelectorAll('button')[1].click()`);
+    await evaluate(`document.querySelector('[data-alpha-edit-template="${copied.id}"]').click()`);
     await until(()=>evaluate("Boolean(document.querySelector('[data-alpha-replace-original-pdf]'))"), 'a saved copy can replace its original PDF');
+    await click('テスト一覧');
+    const hasSourceCard=()=>evaluate("Boolean(document.querySelector('[data-alpha-template-card=template]'))");
+    await until(hasSourceCard,'original test is visible');
+    assert.equal(await evaluate(`(() => {
+      const card=document.querySelector('[data-alpha-template-card=template]');
+      const duplicate=card.querySelector('[data-alpha-duplicate-template]').getBoundingClientRect();
+      const share=card.querySelector('[data-alpha-share-original]').getBoundingClientRect();
+      const heading=card.querySelector('h2').getBoundingClientRect();
+      const remove=card.querySelector('[data-alpha-delete-template]').getBoundingClientRect();
+      return duplicate.top===share.top && duplicate.right<share.left && heading.top===remove.top && heading.right<remove.left;
+    })()`),true);
+    await evaluate("document.querySelector('[data-alpha-hide-template=template]').click()");
+    await until(()=>evaluate("Boolean(document.querySelector('[data-alpha-hidden-templates][open] [data-alpha-restore-template=template]'))"),
+      'hidden original is listed beneath the filters');
+    assert.equal(await hasSourceCard(),false);
     await until(()=>evaluate('Boolean(navigator.serviceWorker.controller)'), 'offline cache');
     await cdp.call('Network.enable');
     await cdp.call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
     await cdp.call('Page.reload');
     await waitText('漢字まとめ（複製）');
+    assert.equal(await hasSourceCard(),false);
+    await evaluate(`document.querySelector('[data-alpha-hidden-templates] summary').click();
+      document.querySelector('[data-alpha-restore-template=template]').click()`);
+    await until(hasSourceCard,'restored original is visible');
+    assert.equal(await evaluate("Boolean(document.querySelector('[data-alpha-restore-template=template]'))"),false);
+    await evaluate(`window.confirm=text=>{window.originalDeletePrompt=text;return false;};
+      document.querySelector('[data-alpha-delete-template=template]').click()`);
+    assert.match(await evaluate('window.originalDeletePrompt'),/原本を削除しますか.*[\s\S]*採点記録は残ります/);
+    assert.equal(await hasSourceCard(),true);
+    const storedGrading=()=>evaluate(`(async()=>{
+      const {openStore}=await import('/alpha-store.mjs');
+      const {state}=await openStore();
+      return JSON.stringify({cohorts:state.sessions.map(session=>session.cohorts),classes:state.classes});
+    })()`);
+    const gradingBefore=await storedGrading();
+    await evaluate("window.confirm=()=>true; document.querySelector('[data-alpha-delete-template=template]').click()");
+    await until(async()=>!await hasSourceCard(),'confirmed deletion removes the original card');
+    assert.equal(await storedGrading(),gradingBefore);
+    await cdp.call('Page.reload');
+    await waitText('漢字まとめ（複製）');
+    assert.equal(await hasSourceCard(),false);
   } finally {
     cdp?.close();
     child.kill();

@@ -69,9 +69,8 @@ const allOptions=(values,display=value=>value,attributes={})=>optionsOf(
   [['','すべて'],...valuesOf(values).map(value=>[value,display(value)])],attributes);
 
 function renderTemplates({root,sidebar}) {
-  function addOriginal(original,errorMessage) {
+  function saveTemplates(templates,errorMessage) {
     const owner=state;
-    const templates=[...owner.templates,original];
     pendingRecordChange=Promise.resolve().then(()=>store.save({...owner,templates})).then(()=>{
       owner.templates=templates;
       return true;
@@ -93,7 +92,7 @@ function renderTemplates({root,sidebar}) {
       const original=readTemplateShare(await file.text(),uid);
       while (pendingRecordChange) await pendingRecordChange;
       if (!root.isConnected) return;
-      if (!await addOriginal(original,'原本共有ファイルを保存できませんでした。')) return;
+      if (!await saveTemplates([...state.templates,original],'原本共有ファイルを保存できませんでした。')) return;
       if (root.isConnected) go('templates');
       message('「'+original.name+'」をテスト一覧に追加しました。');
     } catch(error) {
@@ -102,13 +101,83 @@ function renderTemplates({root,sidebar}) {
   });
   root.append(heading('テスト一覧','未記入の原本PDFを登録し、解答欄と配点を設定します。',
     button('＋ 原本PDFを登録',()=>go('template'),{class:'primary'}),importOriginal),fileInput);
-  const grade=allOptions(state.templates.map(test=>test.grade),gradeText,{id:'test-grade-filter'});
-  const subject=allOptions(state.templates.map(test=>test.subject));
+  const grade=optionsOf([],{id:'test-grade-filter'});
+  const subject=optionsOf([]);
   const order=optionsOf([['recent','登録日の新しい順'],['grade','学年順'],['subject','教科順'],['term','学期順']]);
   const termOrder=new Map(termOptions.map((term,index)=>[term,index]));
   const list=el('div',{class:'stack'});
+  const hiddenCount=badge('0件');
+  const hiddenSummary=el('summary',{},'非表示ファイル',hiddenCount);
+  const hiddenList=el('div',{class:'template-hidden-list'});
+  const hiddenSection=el('details',{class:'panel template-hidden-section','data-alpha-hidden-templates':''},
+    hiddenSummary,hiddenList);
+
+  function refreshFilters() {
+    for (const [select,key,label] of [[grade,'grade',gradeText],[subject,'subject']]) {
+      const selected=select.value;
+      select.replaceChildren(...allOptions(state.templates.map(test=>test[key]),label).options);
+      if ([...select.options].some(option=>option.value===selected)) select.value=selected;
+    }
+  }
+
+  async function changeVisibility(test,hidden) {
+    if (pendingRecordChange || !state.templates.includes(test)) return;
+    const updated=state.templates.map(item=>item===test?{...item,hiddenFromList:hidden}:item);
+    if (!await saveTemplates(updated,'表示設定を保存できませんでした。')) return;
+    if (root.isConnected) {
+      refresh();
+      if (hidden) {
+        hiddenSection.open=true;
+        hiddenSummary.focus({preventScroll:true});
+      } else {
+        const button=Array.from(list.querySelectorAll('[data-alpha-hide-template]'))
+          .find(control=>control.dataset.alphaHideTemplate===test.id);
+        (button || hiddenSummary).focus({preventScroll:true});
+      }
+    }
+    message('「'+test.name+'」を'+(hidden?'非表示にしました。':'表示に戻しました。'));
+  }
+
+  async function removeOriginal(test) {
+    if (pendingRecordChange || !state.templates.includes(test)) return;
+    const prompt=[
+      '「'+test.name+'」の原本を削除しますか？',
+      '登録した原本と設定が削除されます。元に戻すことはできません。',
+    ];
+    if (state.sessions.some(session=>session.template.id===test.id)) {
+      prompt.push('この原本で作成した採点記録は残ります。');
+    }
+    if (!globalThis.confirm(prompt.join('\n'))) return;
+    if (!await saveTemplates(state.templates.filter(item=>item!==test),'原本を削除できませんでした。')) return;
+    if (root.isConnected) {
+      refreshFilters();
+      refresh();
+      grade.focus({preventScroll:true});
+    }
+    message('「'+test.name+'」の原本を削除しました。');
+  }
+
+  function refreshHidden() {
+    const tests=state.templates.toReversed().filter(test=>test.hiddenFromList===true);
+    hiddenCount.textContent=tests.length+'件';
+    if (!tests.length) {
+      hiddenList.replaceChildren(el('p',{class:'muted'},'非表示のテストはありません。'));
+      return;
+    }
+    hiddenList.replaceChildren(el('ul',{},tests.map(test=>{
+      const info=[gradeText(test.grade),test.subject,test.term].filter(Boolean).join('・');
+      return el('li',{},
+        el('div',{},el('strong',{},test.name),info?el('small',{class:'muted'},info):null),
+        button('表示に戻す',()=>changeVisibility(test,false),{
+          'data-alpha-restore-template':test.id,'aria-label':'「'+test.name+'」を表示に戻す',
+        }));
+    })));
+  }
+
   function refresh() {
-    const tests=state.templates.toReversed().filter(test=>
+    refreshHidden();
+    const visibleTests=state.templates.filter(test=>test.hiddenFromList!==true);
+    const tests=visibleTests.reverse().filter(test=>
       (!grade.value || String(test.grade)===grade.value) && (!subject.value || test.subject===subject.value));
     if (order.value==='grade' || order.value==='subject') {
       tests.sort((a,b)=>sortLabels.compare(String(a[order.value] || ''),String(b[order.value] || '')));
@@ -116,45 +185,58 @@ function renderTemplates({root,sidebar}) {
       tests.sort((a,b)=>(termOrder.get(a.term) ?? termOrder.size) - (termOrder.get(b.term) ?? termOrder.size));
     }
     if (!tests.length) {
-      list.replaceChildren(state.templates.length?empty('条件に合うテストがありません','絞り込み条件を変更してください。'):
-        empty('登録したテストがありません','市販テストのスキャンや、Wordから書き出した印刷用PDFを登録できます。'));
+      if (visibleTests.length) {
+        list.replaceChildren(empty('条件に合うテストがありません','絞り込み条件を変更してください。'));
+      } else if (state.templates.length) {
+        list.replaceChildren(empty('表示中のテストがありません','「非表示ファイル」からテストを表示に戻せます。'));
+      } else {
+        list.replaceChildren(empty('登録したテストがありません','市販テストのスキャンや、Wordから書き出した印刷用PDFを登録できます。'));
+      }
       return;
     }
     const cards=tests.map(test=>{
       const questions=questionRegions(test);
       const points=questions.reduce((sum,q)=>sum+Number(q.points),0);
-      return el('article',{class:'card template-card'},
-        el('h2',{},test.name),
+      return el('article',{class:'card template-card','data-alpha-template-card':test.id},
+        el('header',{class:'template-card-head'},el('h2',{},test.name),
+          button('削除',()=>removeOriginal(test),{
+            class:'danger','data-alpha-delete-template':test.id,'aria-label':'「'+test.name+'」の原本を削除',
+          })),
         el('div',{class:'toolbar'},[test.subject,gradeText(test.grade),termOrder.has(test.term)?test.term:'',test.pages.length+'ページ',questions.length+'問',points+'点']
           .filter(Boolean).map(badge)),
         el('div',{class:'toolbar'},
           button('採点を始める',()=>go('newSession',{templateId:test.id}),{class:'primary',disabled:!questions.length}),
-          button('原本の設定',()=>go('template',{id:test.id})),
+          button('原本の設定',()=>go('template',{id:test.id}),{'data-alpha-edit-template':test.id}),
+          state.sessions.some(session=>session.template.id===test.id)?
+            button('採点記録に観点を反映',()=>go('criteriaSync',{templateId:test.id}),{'data-alpha-apply-original-criteria':test.id}):null),
+        el('div',{class:'template-card-share-actions'},
           button('複製',async({currentTarget:control})=>{
             if (pendingRecordChange || !control.isConnected) return;
             const original=duplicateTemplate(test,uid());
             control.disabled=true;
             try {
-              if (!await addOriginal(original,'原本を複製できませんでした。')) return;
+              if (!await saveTemplates([...state.templates,original],'原本を複製できませんでした。')) return;
               if (root.isConnected) refresh();
               message('「'+original.name+'」をテスト一覧に追加しました。');
             } finally { control.disabled=false; }
           },{
             'data-alpha-duplicate-template':test.id,'aria-label':'「'+test.name+'」を複製',
           }),
-          state.sessions.some(session=>session.template.id===test.id)?
-            button('採点記録に観点を反映',()=>go('criteriaSync',{templateId:test.id}),{'data-alpha-apply-original-criteria':test.id}):null,
           button('原本共有ファイルを保存',()=>saveSharedOriginal(test),{
             'data-alpha-share-original':test.id,'aria-label':'「'+test.name+'」の原本共有ファイルを保存',
-          })));
+          })),
+        el('div',{class:'toolbar'},button('非表示にする',()=>changeVisibility(test,true),{
+          'data-alpha-hide-template':test.id,'aria-label':'「'+test.name+'」を非表示にする',
+        })));
     });
     list.replaceChildren(el('div',{class:'grid template-grid'},cards));
   }
   for (const input of [grade,subject,order]) input.addEventListener('change',refresh);
   sidebar.append(el('section',{class:'panel stack'},
     field('学年',grade),field('教科',subject),field('並び順',order),
-    button('条件をリセット',()=>{grade.value='';subject.value='';order.value='recent';refresh();})));
+    button('条件をリセット',()=>{grade.value='';subject.value='';order.value='recent';refresh();})),hiddenSection);
   root.append(list);
+  refreshFilters();
   refresh();
 }
 
