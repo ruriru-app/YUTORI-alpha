@@ -126,6 +126,9 @@ function renderTemplates({root,sidebar}) {
         el('div',{class:'toolbar'},
           button('採点を始める',()=>go('newSession',{templateId:test.id}),{class:'primary',disabled:!questions.length}),
           button('原本の設定',()=>go('template',{id:test.id})),
+          button('複製',()=>go('template',{copyFromId:test.id}),{
+            'data-alpha-duplicate-template':test.id,'aria-label':'「'+test.name+'」を複製',
+          }),
           state.sessions.some(session=>session.template.id===test.id)?
             button('採点記録に観点を反映',()=>go('criteriaSync',{templateId:test.id}),{'data-alpha-apply-original-criteria':test.id}):null,
           button('原本共有ファイルを保存',()=>saveSharedOriginal(test),{
@@ -866,7 +869,7 @@ function renderCsv({root,sidebar}) {
 
 const views={
   templates:renderTemplates,
-  template:(ctx,args)=>renderTemplate(ctx,args.id),
+  template:(ctx,args)=>renderTemplate(ctx,args.id,{copyFromId:args.copyFromId}),
   grading:renderGradingHome,
   newSession:(ctx,args)=>args.sessionId?renderNewSession(ctx,args.templateId,args.sessionId):renderGradingHome(ctx,{mode:'new',templateId:args.templateId}),
   assign:(ctx,args)=>renderAssignments(ctx,args.sessionId,args.classId,args.studentId),

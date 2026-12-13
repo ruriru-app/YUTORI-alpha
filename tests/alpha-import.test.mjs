@@ -440,6 +440,68 @@ test('registers an original PDF under the entered template name', async () => {
   assert.equal(context.saved, true);
 });
 
+test('duplicates a template with independent original and model PDFs and the same registered layout', async () => {
+  const first = { ...originalPage, id: 'old-front', rotation: 90 };
+  const second = { ...originalPage, id: 'old-back' };
+  const problem = { id: 'major', label: '裏の大問1', page: 1, x: .1, y: .12, w: .7, h: .6,
+    subquestions: [{ id: 'small', label: '小問1', x: .15, y: .15, w: .4, h: .22, points: 7, criterion: '知識' }] };
+  const answer = { id: 'q', kind: 'answer', label: '小問1', page: 1, x: .2, y: .3, w: .3, h: .12,
+    points: 7, criterion: '知識', answer: '春', redoProblemId: 'major', redoSubquestionId: 'small',
+    practiceModelRegion: { page: 0, x: .2, y: .35, w: .25, h: .1 } };
+  const score = { id: 'score', kind: 'score', label: '表の合計', page: 0,
+    x: .7, y: .1, w: .12, h: .1, scope: 0, criterion: '' };
+  const source = { id: 'source', name: '漢字テスト', subject: '国語', grade: '5', term: '2学期',
+    criteria: ['知識'], pages: [first, second], regions: [answer, score], redoProblems: [problem],
+    practiceModelPages: [{ ...originalPage, id: 'old-model' }] };
+  const snapshot = structuredClone(source);
+  const sessions = [{ id: 'old-session', template: structuredClone(source), cohorts: [] }];
+  const context = viewContext({ templates: [source], classes: [], sessions });
+  const notices = [];
+  context.message = (text, error) => notices.push([text, error]);
+  const openCopy = () => renderTemplate(context, undefined, { copyFromId: source.id });
+  const replacement = () => context.root.find((node) => 'data-alpha-replace-original-pdf' in node.attrs);
+  const upload = async (control, pages) => {
+    control.files = [{ name: '架空の差し替え.pdf', pages }];
+    await control.fire('change');
+  };
+
+  openCopy();
+  assert.ok(control(context, 'h1', '原本を複製'));
+  assert.equal(exactField(context, 'テスト名').value, '漢字テスト（複製）');
+  await control(context, 'button', '原本一覧に戻る').fire('click');
+  assert.deepEqual(context.state.templates, [snapshot]);
+  assert.equal(context.saved, undefined);
+  openCopy();
+  const newPages = [{ ...originalPage, id: 'new-front', width: 620 }, { ...originalPage, id: 'new-back' }];
+  await upload(replacement(), [newPages[0]]);
+  assert.match(notices.at(-1)[0], /同じ2ページ/);
+  assert.equal(notices.at(-1)[1], true);
+  assert.ok(control(context, 'h2', '原本 1 / 2 ページ'));
+  const name = exactField(context, 'テスト名');
+  name.value = '6年の漢字テスト';
+  await name.fire('input');
+  const grade = exactField(context, '学年');
+  grade.value = '6';
+  await grade.fire('input');
+  await upload(replacement(), newPages);
+  await openModelRegistration(context);
+  const modelInput = context.root.find((node) => 'data-alpha-practice-model-pdf' in node.attrs);
+  const newModel = { ...originalPage, id: 'new-model' };
+  await upload(modelInput, [newModel]);
+  await control(context, 'button', '原本を保存').fire('click');
+
+  const [original, copied] = context.state.templates;
+  assert.deepEqual(original, snapshot);
+  assert.equal(context.state.sessions, sessions);
+  assert.deepEqual(sessions[0].template, snapshot);
+  assert.notEqual(copied.id, source.id);
+  assert.deepEqual([copied.name, copied.subject, copied.grade, copied.term], ['6年の漢字テスト', '国語', '6', '2学期']);
+  assert.deepEqual(copied.pages, newPages);
+  assert.deepEqual(copied.redoProblems, snapshot.redoProblems);
+  assert.deepEqual(copied.regions, snapshot.regions);
+  assert.deepEqual(copied.practiceModelPages, [newModel]);
+});
+
 test('imports a class PDF and sends tentative roster assignments to review', async () => {
   const template = { id: 'template-1', name: '単元テスト', subject: '国語', grade: '5年', criteria: [], regions: [], pages: [originalPage] };
   const context = viewContext({ templates: [template], classes: [schoolClass([2, 1])], sessions: [] });
