@@ -455,10 +455,11 @@ test('duplicates a template with independent original and model PDFs and the sam
     practiceModelPages: [{ ...originalPage, id: 'old-model' }] };
   const snapshot = structuredClone(source);
   const sessions = [{ id: 'old-session', template: structuredClone(source), cohorts: [] }];
-  const context = viewContext({ templates: [source], classes: [], sessions });
+  const copy = flow.duplicateTemplate(source, 'copy');
+  const context = viewContext({ templates: [source, copy], classes: [], sessions });
   const notices = [];
   context.message = (text, error) => notices.push([text, error]);
-  const openCopy = () => renderTemplate(context, undefined, { copyFromId: source.id });
+  const openCopy = () => renderTemplate(context, copy.id);
   const replacement = () => context.root.find((node) => 'data-alpha-replace-original-pdf' in node.attrs);
   const upload = async (control, pages) => {
     control.files = [{ name: '架空の差し替え.pdf', pages }];
@@ -466,10 +467,10 @@ test('duplicates a template with independent original and model PDFs and the sam
   };
 
   openCopy();
-  assert.ok(control(context, 'h1', '原本を複製'));
+  assert.ok(control(context, 'h1', '原本を編集'));
   assert.equal(exactField(context, 'テスト名').value, '漢字テスト（複製）');
   await control(context, 'button', '原本一覧に戻る').fire('click');
-  assert.deepEqual(context.state.templates, [snapshot]);
+  assert.deepEqual(context.state.templates, [snapshot, copy]);
   assert.equal(context.saved, undefined);
   openCopy();
   const newPages = [{ ...originalPage, id: 'new-front', width: 620 }, { ...originalPage, id: 'new-back' }];
@@ -496,7 +497,10 @@ test('duplicates a template with independent original and model PDFs and the sam
   assert.deepEqual(sessions[0].template, snapshot);
   assert.notEqual(copied.id, source.id);
   assert.deepEqual([copied.name, copied.subject, copied.grade, copied.term], ['6年の漢字テスト', '国語', '6', '2学期']);
-  assert.deepEqual(copied.pages, newPages);
+  assert.deepEqual(copied.pages, [
+    { ...newPages[0], scoreScopePageId: first.id },
+    { ...newPages[1], scoreScopePageId: second.id },
+  ]);
   assert.deepEqual(copied.redoProblems, snapshot.redoProblems);
   assert.deepEqual(copied.regions, snapshot.regions);
   assert.deepEqual(copied.practiceModelPages, [newModel]);

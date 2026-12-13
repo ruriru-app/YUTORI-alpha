@@ -1423,22 +1423,17 @@ function basicPlacementControls(ctx, draft, regions, active, selectTarget) {
   ];
 }
 
-export function renderTemplate(ctx, id, { copyFromId } = {}) {
-  const source = copyFromId && ctx.state.templates.find((template) => template.id === copyFromId);
-  if (copyFromId && !source) {
-    ctx.message('複製元の原本が見つかりません。', true);
-    ctx.go('templates');
-    return;
-  }
-  const current = !source && ctx.state.templates.find((template) => template.id === id);
-  const seed = source || current;
-  const draft = seed ? structuredClone(seed) : {
+export function duplicateTemplate(original, id) {
+  return {
+    ...structuredClone(original), id, name: original.name + '（複製）', originalReplacementAllowed: true,
+  };
+}
+
+export function renderTemplate(ctx, id) {
+  const current = ctx.state.templates.find((template) => template.id === id);
+  const draft = current ? structuredClone(current) : {
     id: ctx.uid(), name: '', subject: '', grade: '', term: '', criteria: [], pages: [], regions: [],
   };
-  if (source) {
-    draft.id = ctx.uid();
-    draft.name += '（複製）';
-  }
   if (!draft.criterionOptions && !draft.criteria?.some(Boolean)) draft.criterionOptions = [...starterCriteria];
   migrateRedoSubquestions(draft, ctx.uid);
   let pageIndex = 0;
@@ -1650,7 +1645,7 @@ export function renderTemplate(ctx, id, { copyFromId } = {}) {
       return ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, title), uploads, progress);
     }
 
-    const replacing = source && draft.pages.length > 0;
+    const replacing = draft.originalReplacementAllowed && draft.pages.length > 0;
     const originalPanel = replacing ? pdfPanel({
       title: '原本PDFを差し替え', label: '差し替える原本PDF', count: draft.pages.length,
       errorMessage: '原本PDFを差し替えられませんでした。', fileAttributes: { 'data-alpha-replace-original-pdf': '' },
@@ -1658,7 +1653,11 @@ export function renderTemplate(ctx, id, { copyFromId } = {}) {
         if (pages.length !== draft.pages.length) {
           throw new Error(`元の原本と同じ${draft.pages.length}ページのPDFを選んでください（選択したPDFは${pages.length}ページです）。`);
         }
-        draft.pages = pages;
+        // Keep score scopes linked to the same pages in saved grading records.
+        const previousPages = draft.pages;
+        draft.pages = pages.map((page, index) => ({
+          ...page, scoreScopePageId: previousPages[index].scoreScopePageId ?? previousPages[index].id,
+        }));
         pageIndex = 0;
         activeTarget = null;
         basicTarget = null;
@@ -1691,7 +1690,7 @@ export function renderTemplate(ctx, id, { copyFromId } = {}) {
       empty: '漢字練習のお手本にする模範解答PDFを読み込みます。',
       apply: (pages) => replacePracticeModelPages(draft, pages),
     });
-    if (source && questionRegions(draft).some(({ answer }) => String(answer ?? '').trim())) {
+    if (draft.originalReplacementAllowed && questionRegions(draft).some(({ answer }) => String(answer ?? '').trim())) {
       teacherPanel.append(ctx.el('p', { class: 'muted' }, '文字で登録した模範解答は「直接入力」で確認できます。'));
     }
     if (draft.practiceModelPages?.length) {
@@ -1795,9 +1794,7 @@ export function renderTemplate(ctx, id, { copyFromId } = {}) {
       select(ctx, '学期', [['', '未設定'], ...termOptions.map((term) => [term, term])],
         termOptions.includes(gradingTermLabel(draft.term)) ? gradingTermLabel(draft.term) : '', (term) => { draft.term = term; }));
 
-    const title = source
-      ? heading(ctx, '原本を複製', 'テスト名と学年を確認し、原本PDFを差し替えてください。')
-      : heading(ctx, current ? '原本を編集' : '新しい原本');
+    const title = heading(ctx, current ? '原本を編集' : '新しい原本');
     const navigation = ctx.el('div', { class: 'toolbar' }, action(ctx, '原本一覧に戻る', () => ctx.go('templates')), save);
     const registration = draft.pages.length ? redoRegistrationPanel(ctx, draft, activeTarget, pendingCounts, pendingSubcounts, {
       refreshCriteria,

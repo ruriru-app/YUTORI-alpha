@@ -4,16 +4,18 @@ export function scoreScopePageIndex(scope) {
   return Number.isSafeInteger(index) ? index : null;
 }
 
-function uniqueIndex(items, id) {
+function uniqueIndex(items, id, identify = item => item.id) {
   if (typeof id !== "string" || !id) return -1;
-  const index = items.findIndex(item => item.id === id);
-  return index === items.findLastIndex(item => item.id === id) ? index : -1;
+  const index = items.findIndex(item => identify(item) === id);
+  return index === items.findLastIndex(item => identify(item) === id) ? index : -1;
 }
+
+const scopePageId = page => page?.scoreScopePageId ?? page?.id;
 
 function scopeReference(template, scope) {
   if (scope == null || scope === "" || scope === "all") return null;
-  const page = template.pages[scoreScopePageIndex(scope)];
-  return uniqueIndex(template.pages, page?.id) >= 0 ? page.id : undefined;
+  const pageId = scopePageId(template.pages[scoreScopePageIndex(scope)]);
+  return uniqueIndex(template.pages, pageId, scopePageId) >= 0 ? pageId : undefined;
 }
 
 function scoreSettingEdits(original, edited) {
@@ -51,7 +53,7 @@ export function planOriginalScoreSettings(original, edited, sessions) {
       }
       const changes = {};
       if (Object.hasOwn(edit, "scope") && edit.scope !== scopeReference(template, box.scope)) {
-        const page = edit.scope === null ? "all" : uniqueIndex(template.pages, edit.scope);
+        const page = edit.scope === null ? "all" : uniqueIndex(template.pages, edit.scope, scopePageId);
         if (page === -1) skipped += 1;
         else changes.scope = page;
       }

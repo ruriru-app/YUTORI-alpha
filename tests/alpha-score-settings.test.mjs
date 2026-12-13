@@ -56,6 +56,21 @@ test("reordering or equivalently writing all pages does not overwrite prior scor
   }
 });
 
+test("replacing images keeps historical score scopes tied to their original pages", () => {
+  const historical = changeTotal({ scope: 0 });
+  const records = [{ ...completed, template: historical }];
+  const replaced = { ...historical, pages: [
+    { id: "replaced-front", scoreScopePageId: frontPage.id },
+    { id: "replaced-back", scoreScopePageId: backPage.id },
+  ] };
+  assert.deepEqual(planOriginalScoreSettings(historical, replaced, records), { sessions: records, skipped: 0 });
+  const edited = { ...replaced, regions: [front, back, { ...total, scope: 1 }, otherBox, statistics] };
+  const { sessions, skipped } = planOriginalScoreSettings(replaced, edited, records);
+  assert.equal(skipped, 0);
+  assert.equal(sessions[0].template.regions[2].scope, 1);
+  assert.equal(sessions[0].template.pages, historical.pages);
+});
+
 test("unrelated or ambiguous regions, pages and unavailable criteria are left untouched", () => {
   const invalidRegion = { ...completed, template: { ...original, regions: [...original.regions, total] } };
   const unavailable = { ...completed, template: { ...original, pages: [frontPage], regions: [front, total] } };

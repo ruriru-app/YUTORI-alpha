@@ -424,11 +424,34 @@ test('Chrome renders blue YUTORIα and downloads multiple-score CSV and print-re
     await click('選択クラスを採点');
     await waitText('1組・2組');
     assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-alpha-grade-class]'),group=>group.dataset.alphaGradeClass)"),['class','class-2']);
+    await click('テスト一覧');
+    await waitText('漢字まとめ');
+    await evaluate(`(() => {
+      const duplicate=document.querySelector('[data-alpha-duplicate-template="template"]');
+      duplicate.click();
+      duplicate.click();
+    })()`);
+    await waitText('漢字まとめ（複製）');
+    assert.equal(await evaluate("document.querySelector('.workspace-main').dataset.view"), 'templates');
+    assert.equal(await evaluate(`[...document.querySelectorAll('.template-card h2')].filter(title=>title.textContent==='漢字まとめ（複製）').length`), 1);
+    const copied=await evaluate(`(async()=>{
+      const {openStore}=await import('/alpha-store.mjs');
+      const {state}=await openStore();
+      const duplicate=state.templates.find(test=>test.name==='漢字まとめ（複製）');
+      return {id:duplicate.id, sourceName:state.templates.find(test=>test.id==='template').name,
+        points:duplicate.regions.find(region=>region.id==='q1').points,
+        hasCopiedGrading:state.sessions.some(record=>record.template.id===duplicate.id)};
+    })()`);
+    assert.notEqual(copied.id, 'template');
+    assert.deepEqual({sourceName:copied.sourceName, points:copied.points, hasCopiedGrading:copied.hasCopiedGrading},
+      {sourceName:'漢字まとめ', points:5, hasCopiedGrading:false});
+    await evaluate(`document.querySelector('[data-alpha-duplicate-template="${copied.id}"]').closest('.template-card').querySelectorAll('button')[1].click()`);
+    await until(()=>evaluate("Boolean(document.querySelector('[data-alpha-replace-original-pdf]'))"), 'a saved copy can replace its original PDF');
     await until(()=>evaluate('Boolean(navigator.serviceWorker.controller)'), 'offline cache');
     await cdp.call('Network.enable');
     await cdp.call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
     await cdp.call('Page.reload');
-    await waitText('漢字まとめ');
+    await waitText('漢字まとめ（複製）');
   } finally {
     cdp?.close();
     child.kill();

@@ -3,7 +3,7 @@ import * as media from './alpha-media.mjs';
 import {openStore,createBackup,restoreBackup,createTemplateShare,readTemplateShare} from './alpha-store.mjs';
 import {groupScope,listScopes,buildResultCsv} from './alpha-csv.mjs';
 import {formatRoster,parseRoster,preserveRosterReading,updateRosterReadings} from './alpha-roster.mjs';
-import {renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows,termOptions,gradingTermLabel} from './alpha-import.mjs';
+import {duplicateTemplate,renderTemplate,renderNewSession,renderAssignments,renderLateAnswers,lateEligibleRows,termOptions,gradingTermLabel} from './alpha-import.mjs';
 import {renderGrade,questionRegions,studentResult,gradingProgress} from './alpha-grading.mjs';
 import {renderIndividual} from './alpha-return.mjs';
 import {renderCriteriaSync} from './alpha-criteria-sync.mjs';
@@ -69,6 +69,19 @@ const allOptions=(values,display=value=>value,attributes={})=>optionsOf(
   [['','すべて'],...valuesOf(values).map(value=>[value,display(value)])],attributes);
 
 function renderTemplates({root,sidebar}) {
+  function addOriginal(original,errorMessage) {
+    const owner=state;
+    const templates=[...owner.templates,original];
+    pendingRecordChange=Promise.resolve().then(()=>store.save({...owner,templates})).then(()=>{
+      owner.templates=templates;
+      return true;
+    },error=>{
+      message(errorMessage+(error.message || ''),true);
+      return false;
+    }).finally(()=>{pendingRecordChange=null;});
+    return pendingRecordChange;
+  }
+
   const fileInput=el('input',{type:'file',accept:'.yutori-original,application/json',hidden:true,'data-alpha-original-file':''});
   const importOriginal=button('原本共有ファイルを取り込む',()=>fileInput.click(),{'data-alpha-import-original':''});
   fileInput.addEventListener('change',async()=>{
@@ -78,18 +91,9 @@ function renderTemplates({root,sidebar}) {
     importOriginal.disabled=true;
     try {
       const original=readTemplateShare(await file.text(),uid);
-      if (pendingRecordChange) await pendingRecordChange;
+      while (pendingRecordChange) await pendingRecordChange;
       if (!root.isConnected) return;
-      const owner=state;
-      const templates=[...owner.templates,original];
-      pendingRecordChange=Promise.resolve().then(()=>store.save({...owner,templates})).then(()=>{
-        owner.templates=templates;
-        return true;
-      },error=>{
-        message('原本共有ファイルを保存できませんでした。'+(error.message || ''),true);
-        return false;
-      }).finally(()=>{pendingRecordChange=null;});
-      if (!await pendingRecordChange) return;
+      if (!await addOriginal(original,'原本共有ファイルを保存できませんでした。')) return;
       if (root.isConnected) go('templates');
       message('「'+original.name+'」をテスト一覧に追加しました。');
     } catch(error) {
@@ -126,7 +130,16 @@ function renderTemplates({root,sidebar}) {
         el('div',{class:'toolbar'},
           button('採点を始める',()=>go('newSession',{templateId:test.id}),{class:'primary',disabled:!questions.length}),
           button('原本の設定',()=>go('template',{id:test.id})),
-          button('複製',()=>go('template',{copyFromId:test.id}),{
+          button('複製',async({currentTarget:control})=>{
+            if (pendingRecordChange || !control.isConnected) return;
+            const original=duplicateTemplate(test,uid());
+            control.disabled=true;
+            try {
+              if (!await addOriginal(original,'原本を複製できませんでした。')) return;
+              if (root.isConnected) refresh();
+              message('「'+original.name+'」をテスト一覧に追加しました。');
+            } finally { control.disabled=false; }
+          },{
             'data-alpha-duplicate-template':test.id,'aria-label':'「'+test.name+'」を複製',
           }),
           state.sessions.some(session=>session.template.id===test.id)?
@@ -869,7 +882,7 @@ function renderCsv({root,sidebar}) {
 
 const views={
   templates:renderTemplates,
-  template:(ctx,args)=>renderTemplate(ctx,args.id,{copyFromId:args.copyFromId}),
+  template:(ctx,args)=>renderTemplate(ctx,args.id),
   grading:renderGradingHome,
   newSession:(ctx,args)=>args.sessionId?renderNewSession(ctx,args.templateId,args.sessionId):renderGradingHome(ctx,{mode:'new',templateId:args.templateId}),
   assign:(ctx,args)=>renderAssignments(ctx,args.sessionId,args.classId,args.studentId),
