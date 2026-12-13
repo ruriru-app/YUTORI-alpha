@@ -4,14 +4,14 @@ const CACHE_NAME = 'yutori-alpha-' + globalThis.YUTORI_ALPHA_VERSION;
 const PREFIX = 'yutori-alpha-';
 const files = [
   './','./index.html','./alpha-version.js','./alpha.css','./alpha-import.css','./alpha-return.css','./alpha-app.mjs','./alpha-media.mjs',
-  './alpha-store.mjs','./alpha-roster.mjs','./alpha-csv.mjs','./alpha-grading.mjs','./alpha-annotations.mjs','./alpha-palette-settings.mjs','./alpha-stamp-settings.mjs','./alpha-score-settings.mjs','./alpha-criteria-sync.mjs','./alpha-import.mjs','./alpha-return.mjs','./manifest.webmanifest',
+  './alpha-store.mjs','./alpha-roster.mjs','./alpha-csv.mjs','./alpha-grading.mjs','./alpha-annotations.mjs','./alpha-palette-settings.mjs','./alpha-stamp-settings.mjs','./alpha-score-settings.mjs','./alpha-criteria-sync.mjs','./alpha-import.mjs','./alpha-return.mjs','./alpha-score-distribution.mjs','./manifest.webmanifest',
   './assets/pdfjs/pdf.min.js','./assets/pdfjs/pdf.worker.min.js','./assets/yutori-app-icon.svg','./assets/settings.svg','./assets/backup.svg',
   './assets/yutori-alpha-logo.svg','./assets/yutori-alpha-symbol.svg',
   './assets/yutori-alpha-symbol-192.png','./assets/yutori-alpha-symbol-512.png',
   './assets/grading-palette.svg','./assets/grading-palette-ok.svg','./assets/grading-palette-ng.svg','./assets/grading-palette-partial.svg',
   './assets/grade-circle-hand.svg','./assets/grade-cross-hand.svg',
   './assets/grade-triangle-hand.svg','./assets/yutori-academic-years.js','./assets/yutori-class-identity.js',
-  './assets/yutori-assessment-context.js','./assets/yutori-results-export.js','./assets/fonts/ruriru/RuRiRuFontv2.ttf'
+  './assets/yutori-assessment-context.js','./assets/yutori-results-export.js','./assets/fonts/ruriru/RuRiRuFontv2.ttf','./assets/yutori-score-distribution.js'
 ];
 self.addEventListener('install',event => {
   const fresh = files.map(file => new Request(new URL(file, self.registration.scope), {cache:'reload'}));

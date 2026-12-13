@@ -117,6 +117,36 @@ test("word practice puts high correct-rate questions first without adding anothe
   assert.deepEqual(plan[1].practice.map(({id, rate}) => [id, rate]), [["q2", 50], ["q1", 0]]);
 });
 
+test("an optional practice-back distribution counts completed peers regardless of print selection", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const english = {...template, answerRegistrationMode: "text", regions: template.regions.map((question, index) =>
+    ({...question, answer: ["weather", "mountain"][index]}))};
+  const active = {...session, template: english};
+  const selection = {practice: true, studentKeys: [JSON.stringify(["a", "a1"])]};
+  const off = makeReturnPlan(active, selection);
+  assert.equal(off[1].scoreDistribution, undefined);
+  const classPlan = makeReturnPlan(active, {...selection, scoreDistribution: true});
+  assert.equal(classPlan.length, 2);
+  assert.equal(classPlan[0].scoreDistribution, undefined);
+  const classChart = classPlan[1].scoreDistribution;
+  assert.equal(classChart.scope, "class");
+  assert.equal(classChart.maximum, 10);
+  assert.equal(classChart.count, 2);
+  assert.equal(classChart.average, 1.25);
+  assert.equal(classChart.ownScore, 2.5);
+  assert.deepEqual(classChart.bins.map(({count}) => count), [1, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+
+  const gradePlan = makeReturnPlan(active, {...selection, scoreDistribution: true, statsScope: "grade",
+    studentKeys: [JSON.stringify(["b", "b1"])]});
+  const correctBack = gradePlan[1];
+  assert.equal(gradePlan.length, 2);
+  assert.equal(correctBack.practiceAllCorrect, true);
+  assert.equal(correctBack.scoreDistribution.scope, "grade");
+  assert.equal(correctBack.scoreDistribution.count, 3);
+  assert.equal(correctBack.scoreDistribution.ownScore, 10);
+  assert.equal(correctBack.scoreDistribution.bins[9].count, 1);
+});
+
 test("word practice matches YUTORI's four guides and puts the gray spelling on the red baseline", async () => {
   const {renderReturnPage} = await moduleUnderTest();
   const previousDocument = globalThis.document;
@@ -151,6 +181,48 @@ test("word practice matches YUTORI's four guides and puts the gray spelling on t
     assert.deepEqual(guides.map(({color}) => color), ["#69BFE5", "#69BFE5", "#E35B5B", "#69BFE5"]);
     assert.equal(guides[2].y, model.y);
     assert.deepEqual(guides.map(({dash}) => dash.length > 0), [false, true, false, false]);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test("a full practice back shortens only the guides beside the bottom-right distribution", async () => {
+  const {renderReturnPage} = await moduleUnderTest();
+  const {buildDistribution, scoreDistributionBox} = await import("../alpha-score-distribution.mjs");
+  const previousDocument = globalThis.document;
+  const guides = [];
+  const printing = [];
+  const drawing = {
+    save() {}, restore() {}, translate() {}, scale() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, setLineDash() {}, moveTo() {}, stroke() {}, arc() {}, fill() {},
+    measureText(value) { return {width: value.length * 2}; },
+    fillText(value) { printing.push(value); },
+    lineTo(x, y) {
+      if (this.strokeStyle === "#E35B5B") guides.push({x, y});
+    },
+  };
+  globalThis.document = {createElement: () => ({getContext: () => drawing})};
+  try {
+    const widthMm = 210;
+    const heightMm = 297;
+    const chart = scoreDistributionBox(widthMm, heightMm);
+    const practice = Array.from({length: 15}, (_, index) => ({id: "absent-" + index, label: "問" + (index + 1), text: "book", rate: 70}));
+    const descriptor = {kind: "practice", practiceFormat: "text", widthMm, heightMm, cohort, row: mixed, practice};
+    await renderReturnPage({}, session, descriptor);
+    const unshortened = guides.splice(0);
+    assert.equal(printing.includes("得点分布"), false);
+    const {warnings} = await renderReturnPage({}, session, {
+      ...descriptor, scoreDistribution: {...buildDistribution([0, 2.5, 10], 10, 2.5), scope: "class"},
+    });
+    assert.deepEqual(warnings, []);
+    assert.ok(printing.includes("得点分布"));
+    assert.equal(guides.length, 15);
+    assert.deepEqual(guides.map(({y}) => y), unshortened.map(({y}) => y));
+    assert.equal(guides[0].x, unshortened[0].x);
+    assert.ok(guides.at(-1).y >= chart.y);
+    assert.ok(guides.at(-1).x < chart.x);
+    assert.ok(guides.every(({x, y}) => y < chart.y || x < chart.x));
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;

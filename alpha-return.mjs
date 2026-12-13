@@ -1,4 +1,5 @@
 import {directAnswerEntries, practiceModelSource, practicePromptSource, validPageRect} from "./alpha-import.mjs";
+import {buildDistribution, drawScoreDistribution, scoreDistributionBox} from "./alpha-score-distribution.mjs";
 import {questionRegions, studentResult} from "./alpha-grading.mjs";
 import {drawAnswerAnnotation} from "./alpha-annotations.mjs";
 
@@ -437,12 +438,18 @@ export function makeReturnPlan(session, options = {}) {
   const rankedByClass = new Map();
   const textQuestions = practice && session.template.answerRegistrationMode === "text" ? questionRegions(session.template) : null;
   const practiceRates = new Map();
+  const students = completeStudents(session);
+  const distributionScope = options.statsScope === "grade" ? "grade" : "class";
+  const completeScores = textQuestions && options.scoreDistribution
+    ? new Map(students.map(({row}) => [row, studentResult(session.template, row)]))
+    : null;
+  const distributionScores = new Map();
   const groups = [];
   for (let start = 0; start < sourcePages.length; start += groupSize) {
     groups.push(sourcePages.slice(start, start + groupSize).map((_page, index) => start + index));
   }
   const selected = options.studentKeys == null ? null : new Set(options.studentKeys);
-  return completeStudents(session).flatMap(student => {
+  return students.flatMap(student => {
     if (options.classId && student.cohort.classId !== options.classId) return [];
     if (selected && !selected.has(student.key)) return [];
     const plan = groups.map((pages, index) => ({
@@ -477,9 +484,22 @@ export function makeReturnPlan(session, options = {}) {
       }
       const allCorrect = Boolean(textQuestions?.length &&
         textQuestions.every(question => assessedMark(student.row, question) === "ok"));
+      let scoreDistribution;
+      if (completeScores) {
+        const {cohort, row} = student;
+        if (!distributionScores.has(cohort)) {
+          const scores = assessmentRows(session, cohort, distributionScope)
+            .filter(peer => completeScores.has(peer)).map(peer => completeScores.get(peer).points);
+          distributionScores.set(cohort, scores);
+        }
+        const {points, max} = completeScores.get(row);
+        scoreDistribution = {...buildDistribution(distributionScores.get(cohort), max, points), scope: distributionScope};
+      }
       const {widthMm, heightMm} = plan[0];
-      plan.push({...student, kind: items.length || allCorrect ? "practice" : "blank", pages: [], side: 2, widthMm, heightMm,
-        practice: items, ...(textQuestions ? {practiceFormat: "text", practiceAllCorrect: allCorrect} : {})});
+      plan.push({...student, kind: items.length || allCorrect || scoreDistribution ? "practice" : "blank", pages: [], side: 2,
+        widthMm, heightMm, practice: items,
+        ...(textQuestions ? {practiceFormat: "text", practiceAllCorrect: allCorrect} : {}),
+        ...(scoreDistribution ? {scoreDistribution} : {})});
     } else if (options.pairDuplex && groupSize === 1 && plan.length > 1 && plan.length % 2) {
       const {widthMm, heightMm} = plan.at(-1);
       plan.push({...student, kind: "blank", pages: [], side: plan.length + 1, widthMm, heightMm});
@@ -1053,26 +1073,32 @@ async function drawPractice(drawing, descriptor, density, warnings, options, ctx
 
 const tracingFont = '"RuRiRu Font", "Segoe Print", cursive';
 
-function spellingLines(drawing, text, width) {
+function spellingLines(drawing, text, widthAt) {
   const lines = [];
+  const fits = candidate => drawing.measureText(candidate).width <= widthAt(lines.length);
   let line = "";
   for (const word of text.trim().split(/\s+/u)) {
     const candidate = line ? line + " " + word : word;
-    if (drawing.measureText(candidate).width <= width) {
+    if (fits(candidate)) {
       line = candidate;
       continue;
     }
     if (line) lines.push(line);
-    const parts = wrapLines(drawing, [word], width);
-    lines.push(...parts.slice(0, -1));
-    line = parts.at(-1);
+    line = "";
+    for (const letter of word) {
+      if (line && !fits(line + letter)) {
+        lines.push(line);
+        line = "";
+      }
+      line += letter;
+    }
   }
   if (line) lines.push(line);
   return lines;
 }
 
 async function drawTextPractice(drawing, descriptor, density, warnings, ctx, template) {
-  const {widthMm, heightMm, row, cohort, practice, practiceAllCorrect} = descriptor;
+  const {widthMm, heightMm, row, cohort, practice, practiceAllCorrect, scoreDistribution} = descriptor;
   await globalThis.document?.fonts?.load('16px "RuRiRu Font"').catch(() => {});
   const landscape = widthMm > heightMm;
   const marginX = widthMm * (landscape ? .05 : .06);
@@ -1091,6 +1117,7 @@ async function drawTextPractice(drawing, descriptor, density, warnings, ctx, tem
   const guideX = marginX + width * .119;
   const guideWidth = width * .881;
   const modelX = guideX + guideWidth * .012;
+  const chart = scoreDistribution ? scoreDistributionBox(widthMm, heightMm) : null;
   const modelFont = workHeight * .51 + "px " + tracingFont;
   const numberSize = width * (landscape ? .0085 : .0112);
   const rateSize = width * (landscape ? .0076 : .0093);
@@ -1100,6 +1127,9 @@ async function drawTextPractice(drawing, descriptor, density, warnings, ctx, tem
   const pupil = [row.no == null ? "" : String(row.no).padStart(2, "0"), row.name].filter(Boolean).join(" ");
   let used = 0;
   let omitted = 0;
+  const rowTop = index => rowStart + index * (rowHeight + gap) + width * .0045;
+  const guideEnd = index => chart && rowTop(index) + workHeight + gap >= chart.y
+    ? chart.x - gap * 2 : widthMm - marginX;
 
   function line(x1, y1, x2, y2, color, thickness, dash = []) {
     drawing.strokeStyle = color;
@@ -1136,14 +1166,15 @@ async function drawTextPractice(drawing, descriptor, density, warnings, ctx, tem
   drawing.textAlign = "left";
   for (const {id, label, text, rate} of practice) {
     drawing.font = modelFont;
-    const lines = spellingLines(drawing, text, guideWidth * .965);
+    const lines = spellingLines(drawing, text, index => guideEnd(used + index) - modelX - guideWidth * .023);
     if (lines.length > capacity - used) {
       omitted += 1;
       continue;
     }
     for (const [index, spelling] of lines.entries()) {
-      const y = rowStart + used * (rowHeight + gap) + width * .0045;
-      line(marginX, y + workHeight, widthMm - marginX, y + workHeight, "#E6DDD6", width * .0012);
+      const y = rowTop(used);
+      const right = guideEnd(used);
+      line(marginX, y + workHeight, right, y + workHeight, "#E6DDD6", width * .0012);
       line(marginX + detailsWidth, y, marginX + detailsWidth, y + workHeight, "#E6DDD6", width * .0012);
       drawing.textBaseline = "top";
       drawing.fillStyle = "#7A5520";
@@ -1161,7 +1192,7 @@ async function drawTextPractice(drawing, descriptor, density, warnings, ctx, tem
 
       for (const [position, dashed, baseline] of [[.1, false, false], [.34888, true, false], [.61, false, true], [.86857, false, false]]) {
         const lineY = y + workHeight * position;
-        line(guideX, lineY, guideX + guideWidth, lineY, baseline ? "#E35B5B" : "#69BFE5",
+        line(guideX, lineY, right, lineY, baseline ? "#E35B5B" : "#69BFE5",
           width * (baseline ? .0018 : .0014), dashed ? [width * .0042, width * .0028] : []);
       }
       drawing.fillStyle = "#969696";
@@ -1171,6 +1202,7 @@ async function drawTextPractice(drawing, descriptor, density, warnings, ctx, tem
       used += 1;
     }
   }
+  if (chart) drawScoreDistribution(drawing, chart, scoreDistribution, scoreDistribution.scope);
   drawing.restore();
   if (omitted) warnings.push("書き直し課題の" + omitted + "問が裏面1ページに収まりませんでした。");
 }
@@ -1568,7 +1600,18 @@ export function renderIndividual(ctx, sessionId) {
     options.includePartial = value;
     refresh(null, true);
   });
+  const statsScopeOptions = [["class", "クラス"], ["grade", "同じ実施回の同学年"]];
+  const distributionChoice = textPractice ? checkChoice("得点分布票を付ける", false, value => {
+    options.scoreDistribution = value;
+    refresh(null, true);
+  }, {"data-alpha-score-distribution": ""}) : null;
+  const distributionScope = textPractice ? selectControl(statsScopeOptions, value => {
+    options.statsScope = value;
+    refresh(null, true);
+  }, {"data-alpha-score-distribution-scope": ""}) : null;
+  const distributionScopeField = distributionScope && field("得点分布の集計範囲", distributionScope);
   const practiceControls = el("div", {class: "return-setting-details", hidden: true}, partialChoice,
+    distributionChoice, distributionScopeField,
     textPractice ? null : field("書字方向", selectControl([["vertical", "縦書き"], ["horizontal", "横書き"]], value => {
       options.practiceDirection = value;
       refresh(null, true);
@@ -1588,7 +1631,6 @@ export function renderIndividual(ctx, sessionId) {
       refresh(Number(statsRegions.find(region => region.id === value)?.page ?? 0));
     })
     : null;
-  const statsScopeOptions = [["class", "クラス"], ["grade", "同じ実施回の同学年"]];
   const statsScope = selectControl(statsScopeOptions, value => {
     options.statsScope = value;
     refresh(Number(statsRegions.find(region => region.id === options.statsRegionId)?.page ?? statsRegions[0]?.page ?? 0));
@@ -1922,6 +1964,10 @@ export function renderIndividual(ctx, sessionId) {
     redoHint.hidden = !redoMode;
     redoScope.value = options.statsScope;
     statsScope.value = options.statsScope;
+    if (distributionScope) {
+      distributionScope.value = options.statsScope;
+      distributionScopeField.hidden = !options.scoreDistribution;
+    }
     practiceChoice.querySelector("input").disabled = redoMode;
     duplexPair.hidden = options.layout !== "duplex";
     practiceControls.hidden = !options.practice;
