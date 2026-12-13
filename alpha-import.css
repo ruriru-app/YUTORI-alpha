@@ -139,7 +139,16 @@ button.alpha-import-preview-pan[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px var(--accent-dark);
 }
 
+.alpha-import-preview-scroller {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1.25rem;
+  grid-template-rows: auto auto;
+  gap: .2rem .25rem;
+  min-width: 0;
+}
+
 .alpha-import-zoom-viewport {
+  grid-area: 2 / 1;
   max-block-size: max(16rem, calc(100dvh - 15rem));
   min-width: 0;
   overflow: auto;
@@ -149,8 +158,59 @@ button.alpha-import-preview-pan[aria-pressed="true"] {
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--background);
-  scrollbar-gutter: stable;
-  scrollbar-color: #a8c7e8 transparent;
+  scrollbar-width: none;
+}
+
+.alpha-import-zoom-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+input.alpha-import-preview-scrollbar {
+  --scroll-thumb-width: 2.25rem;
+  --scroll-thumb-height: .78rem;
+  grid-area: 1 / 1;
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  height: 1.25rem;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 1px solid #bbcee3;
+  border-radius: 999px;
+  background: var(--accent-light);
+  cursor: grab;
+  touch-action: none;
+}
+
+input.alpha-import-preview-scrollbar[hidden] {
+  display: none;
+}
+
+input.alpha-import-preview-scrollbar[data-alpha-preview-scroll="vertical"] {
+  --scroll-thumb-width: .78rem;
+  --scroll-thumb-height: 2.25rem;
+  grid-area: 2 / 2;
+  height: 100%;
+  writing-mode: vertical-lr;
+  direction: ltr;
+}
+
+.alpha-import-preview-scrollbar::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--scroll-thumb-width);
+  height: var(--scroll-thumb-height);
+  border: 0;
+  border-radius: 999px;
+  background: #547faa;
+}
+
+.alpha-import-preview-scrollbar::-moz-range-thumb {
+  width: var(--scroll-thumb-width);
+  height: var(--scroll-thumb-height);
+  border: 0;
+  border-radius: 999px;
+  background: #547faa;
 }
 
 .alpha-import-zoom-sheet {
@@ -168,7 +228,7 @@ button.alpha-import-preview-pan[aria-pressed="true"] {
   cursor: default;
 }
 
-.alpha-import-zoom-viewport.is-panning .alpha-import-overlay > * {
+.alpha-import-zoom-viewport.is-panning .alpha-import-overlay :is(button, .alpha-import-box) {
   pointer-events: none;
 }
 
@@ -248,6 +308,68 @@ button.alpha-import-box[data-alpha-box-move] {
   z-index: 1;
   outline: 2px solid #322722;
   outline-offset: 1px;
+}
+
+.alpha-original-range {
+  --frame-label: #195d46;
+  position: absolute;
+}
+
+.alpha-original-range.is-redo-problem {
+  --frame-label: #2e608c;
+}
+
+.alpha-original-range.is-redo-subquestion {
+  --frame-label: #704987;
+}
+
+.alpha-original-range.is-selected {
+  z-index: 2;
+}
+
+.alpha-original-range > .alpha-import-box {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.alpha-original-range > [data-alpha-range-number] {
+  position: absolute;
+  z-index: 2;
+  inset: auto auto 0 0;
+  padding: .05rem .24rem;
+  border-radius: 0 4px 0 0;
+  background: var(--frame-label);
+  color: white;
+  font-size: .7rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+button.alpha-original-range-remove {
+  position: absolute;
+  z-index: 3;
+  inset: 0 0 auto auto;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 1.5rem;
+  height: 1.5rem;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid #a33145;
+  border-radius: 50%;
+  background: white;
+  color: #9a273b;
+  font-size: 1.08rem;
+  line-height: 1;
+  pointer-events: auto;
+}
+
+button.alpha-original-range-remove:hover {
+  background: #fce9ec;
 }
 
 .alpha-import-box.is-drawing {

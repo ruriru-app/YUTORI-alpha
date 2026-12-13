@@ -564,16 +564,31 @@ function setBoxPosition(element, { x, y, w, h }) {
   });
 }
 
-function drawEmphasis(ctx, layer, regions, selectedId, onSelect) {
+function drawEmphasis(ctx, layer, regions, selectedId, onSelect, rangeControls) {
   layer.replaceChildren(...regions.map((region) => {
-    const style = `alpha-import-box is-${region.kind}${selectedId === region.id ? ' is-selected' : ''}`;
+    const selected = selectedId === region.id;
+    const style = `alpha-import-box is-${region.kind}${selected ? ' is-selected' : ''}`;
     const box = onSelect
       ? action(ctx, '', () => onSelect(region.id), style)
       : ctx.el('span', { class: style });
     box.setAttribute('aria-label', regionLabel(region));
     box.setAttribute('title', regionLabel(region));
-    setBoxPosition(box, region);
-    return box;
+    const controls = rangeControls?.(region, selected);
+    if (!controls) {
+      setBoxPosition(box, region);
+      return box;
+    }
+    const frame = ctx.el('div', {
+      class: `alpha-original-range is-${region.kind}${selected ? ' is-selected' : ''}`,
+      'data-alpha-original-range': region.id,
+    }, box, ctx.el('span', { 'data-alpha-range-number': '' }, controls.number),
+    controls.remove && ctx.el('button', {
+      type: 'button', class: 'alpha-original-range-remove', 'data-alpha-remove-range': '',
+      'aria-label': controls.name + 'の範囲を解除', title: controls.name + 'の範囲を解除',
+      onclick: controls.remove,
+    }, '×'));
+    setBoxPosition(frame, region);
+    return frame;
   }));
 }
 
@@ -785,7 +800,7 @@ function removeTemplateRegion(template, region) {
   template.regions = template.regions.filter(({ id }) => id !== region.id);
 }
 
-function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria) {
+function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria, removeRange) {
   const linked = region.kind === 'answer' ? redoSlotForRegion(draft, region) : null;
   const criterionChoices = (label, allLabel) => select(ctx, label,
     criterionChoicesFor(draft, linked ? redoInheritLabel(linked.problem) : allLabel),
@@ -874,10 +889,10 @@ function editRegion(ctx, draft, region, repaint, refreshBox, refreshCriteria) {
     ctx.el('h3', {}, '選択した範囲'),
     ...fields,
     ctx.el('div', { class: 'alpha-import-controls alpha-import-coordinates' }, ...coordinates),
-    action(ctx, 'この範囲を削除', () => {
+    action(ctx, 'この範囲を削除', removeRange ?? (() => {
       removeTemplateRegion(draft, region);
       repaint();
-    }, 'danger'));
+    }), 'danger'));
 }
 
 function modelMoveBox(ctx, stage, rectangle, onMove, { label, number, selected = false }) {
@@ -1525,6 +1540,7 @@ export function renderTemplate(ctx, id) {
       previewViewport.scrollLeft = offset.left;
       previewViewport.scrollTop = offset.top;
     }
+    panel?.mountZoom?.();
   }
 
   function paint() {
@@ -1854,6 +1870,7 @@ export function renderTemplate(ctx, id) {
 
 function zoomOriginalPreview(ctx, stage, { previewZoom, setPreviewZoom, previewPanning }, onPanning) {
   const id = 'alpha-original-preview-zoom';
+  const viewportId = 'alpha-original-preview-content';
   const level = ctx.el('output', { for: id, 'data-alpha-preview-zoom-value': '' }, previewZoom + '%');
   const sheet = ctx.el('div', { class: 'alpha-import-zoom-sheet' }, stage);
   sheet.style.width = previewZoom + '%';
@@ -1864,9 +1881,48 @@ function zoomOriginalPreview(ctx, stage, { previewZoom, setPreviewZoom, previewP
     sheet.style.width = text;
     slider.setAttribute('aria-valuetext', text);
     setPreviewZoom(zoom);
+    syncScrollbars();
   }, { id, type: 'range', min: 75, max: 200, step: 5, 'aria-valuetext': previewZoom + '%', 'data-alpha-preview-zoom': '' });
   let panning = previewPanning;
-  const viewport = ctx.el('div', { tabindex: 0, role: 'region', 'aria-label': '原本プレビュー' }, sheet);
+  const viewport = ctx.el('div', { id: viewportId, tabindex: 0, role: 'region', 'aria-label': '原本プレビュー' }, sheet);
+  const horizontal = scrollbar('horizontal', '原本を左右にスクロール', 'scrollLeft');
+  const vertical = scrollbar('vertical', '原本を上下にスクロール', 'scrollTop');
+  const scroller = ctx.el('div', { class: 'alpha-import-preview-scroller' }, horizontal, viewport, vertical);
+
+  function scrollbar(axis, label, offset) {
+    const track = ctx.el('input', {
+      type: 'range', min: 0, max: 0, value: 0, step: 1, hidden: true,
+      class: 'alpha-import-preview-scrollbar', 'data-alpha-preview-scroll': axis,
+      'aria-label': label, 'aria-controls': viewportId, 'aria-orientation': axis,
+    });
+    track.addEventListener('input', () => { viewport[offset] = Number(track.value); });
+    return track;
+  }
+
+  function syncScrollbars() {
+    for (const [track, extent, offset] of [
+      [horizontal, viewport.scrollWidth - viewport.clientWidth, viewport.scrollLeft],
+      [vertical, viewport.scrollHeight - viewport.clientHeight, viewport.scrollTop],
+    ]) {
+      const max = Math.max(0, extent || 0);
+      track.max = String(max);
+      track.hidden = max === 0;
+      track.value = String(offset ?? 0);
+    }
+  }
+
+  function mount() {
+    syncScrollbars();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!viewport.isConnected) observer.disconnect();
+      else syncScrollbars();
+    });
+    observer.observe(viewport);
+    observer.observe(sheet);
+  }
+
+  viewport.addEventListener('scroll', syncScrollbars);
   const pan = action(ctx, '表示位置を移動', () => {
     panning = !panning;
     updatePan();
@@ -1878,7 +1934,7 @@ function zoomOriginalPreview(ctx, stage, { previewZoom, setPreviewZoom, previewP
     pan.setAttribute('aria-pressed', String(panning));
   }
   updatePan();
-  return { controls: ctx.el('div', { class: 'alpha-import-zoom-controls' }, control, level, pan), viewport };
+  return { controls: ctx.el('div', { class: 'alpha-import-zoom-controls' }, control, level, pan), viewport, scroller, mount };
 }
 
 function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarget, target, changes) {
@@ -1895,23 +1951,64 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
   const copy = section === 'questions' ? changes.rangeCopy : null;
   const region = target?.kind === 'answer' ? targetRect : basicRegion ?? visibleRegions.find(({ id }) => id === selectedId);
   const selectRegion = (id) => changes.setRegion(id);
+
+  function rangeName(item) {
+    const linked = redoSlotForRegion(draft, item);
+    return linked ? redoTargetName(draft, { kind: 'answer', ...linked }) : item.label ? item.label + 'の解答欄' : '解答欄';
+  }
+
+  function clearRange(rectangle, kind, name) {
+    const warning = kind === 'answer'
+      ? redoSlotForRegion(draft, rectangle)
+        ? '\nこの枠に登録した模範解答なども解除されます。配点と観点は小問に残ります。'
+        : '\nこの解答欄に登録した配点や模範解答なども削除されます。'
+      : '';
+    if (!globalThis.confirm('「' + name + '」の範囲を解除しますか？' + warning)) return;
+    if (kind === 'answer') removeTemplateRegion(draft, rectangle);
+    else for (const coordinate of ['x', 'y', 'w', 'h']) delete rectangle[coordinate];
+    changes.repaint();
+  }
+
   const refreshBox = () => {
     const highlights = [...visibleRegions];
+    const frameDetails = new Map();
     let selected = region?.id;
+    if (section === 'questions') {
+      questionRegions(draft).forEach((item, index) => {
+        if (item.page !== pageIndex) return;
+        const linked = redoSlotForRegion(draft, item);
+        const number = linked
+          ? redoDisplayNumber(draft, linked.problem) + '-' + (redoSubquestions(linked.problem).indexOf(linked.subquestion) + 1)
+          : index + 1;
+        frameDetails.set(item.id, { number: '答 ' + number, name: rangeName(item), rectangle: item, kind: 'answer' });
+      });
+    }
     if (target && target.problem.page === pageIndex) {
       const { problem, subquestion } = target;
+      const number = redoDisplayNumber(draft, problem);
       if (validPageRect(draft.pages, problem)) {
         const id = 'redo-problem-' + problem.id;
-        highlights.push({ ...problem, id, label: redoRegistrationLabel(draft, problem), kind: 'redo-problem' });
+        const name = redoTargetName(draft, { kind: 'problem', problem });
+        highlights.push({ ...problem, id, label: name, kind: 'redo-problem' });
+        frameDetails.set(id, { number: '大問' + number, name, rectangle: problem, kind: 'problem' });
         if (target.kind === 'problem') selected = id;
       }
       if (subquestion && redoSubquestionPlaced(draft, problem, subquestion)) {
         const id = 'redo-subquestion-' + subquestion.id;
-        highlights.push({ ...subquestion, id, kind: 'redo-subquestion' });
+        const name = redoTargetName(draft, { kind: 'subquestion', problem, subquestion });
+        highlights.push({ ...subquestion, id, label: name, kind: 'redo-subquestion' });
+        frameDetails.set(id, { number: '問 ' + number + '-' + (redoSubquestions(problem).indexOf(subquestion) + 1),
+          name, rectangle: subquestion, kind: 'subquestion' });
         if (target.kind === 'subquestion') selected = id;
       }
     }
-    drawEmphasis(ctx, layer, highlights, selected, target || basicTarget || panning ? undefined : selectRegion);
+    drawEmphasis(ctx, layer, highlights, selected, target || basicTarget || panning ? undefined : selectRegion,
+      (highlight, isSelected) => {
+        const frame = frameDetails.get(highlight.id);
+        if (!frame) return null;
+        const { number, name, rectangle, kind } = frame;
+        return { number, name, remove: isSelected && !panning && !copy ? () => clearRange(rectangle, kind, name) : null };
+      });
     if (copy) {
       const handle = ctx.el('button', {
         type: 'button', class: 'alpha-import-box is-range-duplicate', 'data-alpha-range-duplicate': '',
@@ -1998,10 +2095,8 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
       action(ctx, '同じ大きさの枠を複製', () => changes.startRangeCopy(copySource, target))));
   const addAtDefault = () => addRegion({ x: .1, y: .1, w: .25, h: .08 });
   const placed = target && redoTargetPlaced(draft, target, targetRect);
-  const guide = !copy && guideRedoRegistration(ctx, draft, target, placed, addAtDefault, () => {
-    for (const key of ['x', 'y', 'w', 'h']) delete targetRect[key];
-    changes.repaint();
-  });
+  const guide = !copy && guideRedoRegistration(ctx, draft, target, placed, addAtDefault,
+    () => clearRange(targetRect, target.kind, redoTargetName(draft, target)));
   const basicStatus = section === 'basic' && (basicTarget || region)
     && ctx.el('p', { role: 'status', 'data-alpha-basic-status': 'true' });
   const basicGuide = basicStatus && ctx.el('div', { class: 'stack alpha-redo-registration-guide' }, basicStatus,
@@ -2045,7 +2140,8 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
   const paperSize = printSizeFields(ctx, page, changes.repaint);
   const instructions = section === 'questions' && !target && !copy
     && ctx.el('p', { class: 'muted' }, '用紙上をドラッグして解答欄を追加できます。');
-  const regionEditor = region && editRegion(ctx, draft, region, changes.repaint, refreshBox, changes.refreshCriteria);
+  const regionEditor = region && editRegion(ctx, draft, region, changes.repaint, refreshBox, changes.refreshCriteria,
+    section === 'questions' ? () => clearRange(region, 'answer', rangeName(region)) : null);
   const regionList = !target && (visibleRegions.length || section === 'questions') && ctx.el('div', { class: 'stack alpha-import-region-list' },
     ctx.el('h3', {}, '登録した範囲'),
     visibleRegions.length ? ctx.el('div', { class: 'alpha-import-region-choices' }, ...visibleRegions.map((item) =>
@@ -2096,8 +2192,9 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
     questionControls: section === 'questions' && ctx.el('section', { class: 'panel stack alpha-import-side-controls' },
       regionList, cropFields, targetEditor),
     content: ctx.el('section', { class: 'panel stack' }, ctx.el('h2', {}, `原本 ${pageIndex + 1} / ${draft.pages.length} ページ`),
-      guide, basicGuide, copyControls, instructions, zoom?.controls, zoom?.viewport ?? stage),
+      guide, basicGuide, copyControls, instructions, zoom?.controls, zoom?.scroller ?? stage),
     zoomViewport: zoom?.viewport,
+    mountZoom: zoom?.mount,
     refreshBasicTargets,
   };
 }

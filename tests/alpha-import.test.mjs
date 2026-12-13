@@ -1429,6 +1429,83 @@ test('keeps unsubmitted question-count values when switching registration tabs',
   assert.deepEqual(context.state.templates[0].redoProblems.map(({ page }) => page), [1, 1]);
 });
 
+test('numbers registered frames and confirms removal of only the selected problem or answer range', async () => {
+  const problem = { id: 'major', page: 0, label: '表の大問1', x: .1, y: .12, w: .5, h: .45,
+    subquestions: [{ id: 'one', label: '小問1', x: .12, y: .22, w: .38, h: .1 }] };
+  const answer = { id: 'a', kind: 'answer', label: '小問1', page: 0, x: .32, y: .25, w: .12, h: .07,
+    points: 7, criterion: '知識', redoProblemId: 'major', redoSubquestionId: 'one' };
+  const template = { id: 'test', name: '架空のテスト', subject: '', grade: '', criteria: ['知識'], regions: [answer],
+    pages: [originalPage], redoProblems: [problem] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  const box = (id) => context.root.find((node) => node.attrs['data-alpha-original-range'] === id);
+  const badge = (frame) => frame.find((node) => 'data-alpha-range-number' in node.attrs).textContent;
+  const remove = (frame) => frame.find((node) => 'data-alpha-remove-range' in node.attrs);
+  const selectTarget = (kind) => context.root.find((node) => node.attrs['data-alpha-redo-target'] === kind).fire('click');
+  const confirmations = [];
+  const previousConfirm = globalThis.confirm;
+  let allow = false;
+  globalThis.confirm = (message) => { confirmations.push(message); return allow; };
+  try {
+    renderTemplate(context, template.id);
+    await openQuestionRegistration(context);
+    await selectTarget('subquestion');
+    assert.equal(badge(box('redo-problem-major')), '大問1');
+    assert.equal(badge(box('redo-subquestion-one')), '問 1-1');
+    assert.equal(badge(box('a')), '答 1-1');
+    assert.equal(remove(box('a')), null);
+    await remove(box('redo-subquestion-one')).fire('click');
+    assert.match(confirmations.at(-1), /大問1 小問1の問題/);
+    assert.ok(box('redo-subquestion-one'));
+    allow = true;
+    await remove(box('redo-subquestion-one')).fire('click');
+    assert.equal(box('redo-subquestion-one'), null);
+    assert.ok(box('redo-problem-major'));
+    assert.ok(box('a'));
+    await selectTarget('answer');
+    await remove(box('a')).fire('click');
+    assert.match(confirmations.at(-1), /大問1 小問1の解答欄/);
+    assert.equal(box('a'), null);
+    await control(context, 'button', '原本を保存').fire('click');
+    const saved = context.state.templates[0];
+    assert.deepEqual(saved.regions, []);
+    assert.equal(saved.redoProblems[0].w, .5);
+    assert.deepEqual(saved.redoProblems[0].subquestions, [{ id: 'one', label: '小問1', points: 7, criterion: '知識' }]);
+  } finally {
+    globalThis.confirm = previousConfirm;
+  }
+});
+
+test('scrollbar controls move just the original preview and follow its native scrolling', async () => {
+  const template = { id: 'test', name: '架空のテスト', subject: '', grade: '', criteria: [], regions: [],
+    pages: [originalPage] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
+  const viewport = context.root.find((node) => node.attrs.class === 'alpha-import-zoom-viewport');
+  const scrollBar = (axis) => context.root.find((node) => node.attrs['data-alpha-preview-scroll'] === axis);
+  const horizontal = scrollBar('horizontal');
+  const vertical = scrollBar('vertical');
+  assert.ok(horizontal && vertical);
+  assert.ok(horizontal.hidden && vertical.hidden);
+  assert.equal(viewport.find((node) => node === horizontal || node === vertical), null);
+  Object.assign(viewport, { clientWidth: 300, clientHeight: 280, scrollWidth: 600, scrollHeight: 520, scrollLeft: 0, scrollTop: 0 });
+  await viewport.fire('scroll');
+  assert.equal(horizontal.max, '300');
+  assert.equal(vertical.max, '240');
+  assert.equal(horizontal.hidden, false);
+  assert.equal(vertical.hidden, false);
+  horizontal.value = '120';
+  vertical.value = '90';
+  await horizontal.fire('input');
+  await vertical.fire('input');
+  assert.equal(viewport.scrollLeft, 120);
+  assert.equal(viewport.scrollTop, 90);
+  viewport.scrollLeft = 82;
+  await viewport.fire('scroll');
+  assert.equal(horizontal.value, '82');
+  assert.equal(context.state.templates[0].regions.length, 0);
+});
+
 test('duplicates a free answer frame without copying an answer, model crop or link', async () => {
   const region = { id: 'source', kind: 'answer', label: '問1', page: 0, x: .2, y: .25, w: .12, h: .07,
     points: 8, answer: '原本の手本', criterion: '', practiceModelRegion: { page: 0, x: .6, y: .5, w: .1, h: .1 } };
