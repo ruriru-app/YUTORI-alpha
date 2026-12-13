@@ -372,6 +372,45 @@ button.alpha-original-range-remove:hover {
   background: #fce9ec;
 }
 
+button.alpha-original-range-move {
+  position: absolute;
+  z-index: 3;
+  inset: auto 0 0 auto;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 1.5rem;
+  height: 1.5rem;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid #2e608c;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #214d75;
+  font-size: 1rem;
+  line-height: 1;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  transform: translate(var(--handle-offset-x, 45%), var(--handle-offset-y, 45%));
+}
+
+.alpha-original-range-move[data-at-page-right] {
+  --handle-offset-x: 0;
+}
+
+.alpha-original-range-move[data-at-page-bottom] {
+  --handle-offset-y: 0;
+}
+
+button.alpha-original-range-move:hover {
+  background: #dceaff;
+}
+
+button.alpha-original-range-move:active {
+  cursor: grabbing;
+}
+
 .alpha-import-box.is-drawing {
   border-style: dashed;
 }

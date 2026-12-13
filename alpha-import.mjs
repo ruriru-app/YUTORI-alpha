@@ -578,6 +578,12 @@ function drawEmphasis(ctx, layer, regions, selectedId, onSelect, rangeControls) 
       setBoxPosition(box, region);
       return box;
     }
+    const handle = controls.attachMove && ctx.el('button', {
+      type: 'button', class: 'alpha-original-range-move', 'data-alpha-move-range': '',
+      'data-at-page-right': region.x + region.w >= .94 ? '' : null,
+      'data-at-page-bottom': region.y + region.h >= .94 ? '' : null,
+      'aria-label': controls.name + 'の枠を移動', title: 'ドラッグや矢印キーで枠を移動',
+    }, '✥');
     const frame = ctx.el('div', {
       class: `alpha-original-range is-${region.kind}${selected ? ' is-selected' : ''}`,
       'data-alpha-original-range': region.id,
@@ -586,8 +592,9 @@ function drawEmphasis(ctx, layer, regions, selectedId, onSelect, rangeControls) 
       type: 'button', class: 'alpha-original-range-remove', 'data-alpha-remove-range': '',
       'aria-label': controls.name + 'の範囲を解除', title: controls.name + 'の範囲を解除',
       onclick: controls.remove,
-    }, '×'));
+    }, '×'), handle);
     setBoxPosition(frame, region);
+    if (handle) controls.attachMove(handle, frame);
     return frame;
   }));
 }
@@ -606,7 +613,7 @@ function pointerPosition(event, stage) {
   return { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
 }
 
-function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true } = {}) {
+function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true, positionTarget = box } = {}) {
   const { x, y, w, h } = rectangle;
   let current = { x, y, w, h };
   let drag;
@@ -644,7 +651,7 @@ function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true } =
   }
 
   box.addEventListener('pointermove', (event) => {
-    if (drag && event.pointerId === drag.pointer && canMove()) setBoxPosition(box, dragPosition(event));
+    if (drag && event.pointerId === drag.pointer && canMove()) setBoxPosition(positionTarget, dragPosition(event));
   });
 
   function finish(event, canceled = false) {
@@ -653,7 +660,7 @@ function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true } =
     suppressClick = drag.moved;
     drag = null;
     if (box.hasPointerCapture?.(event.pointerId)) box.releasePointerCapture(event.pointerId);
-    setBoxPosition(box, next);
+    setBoxPosition(positionTarget, next);
     commit(next, 'pointer');
   }
 
@@ -680,12 +687,12 @@ function attachBoxMove(stage, box, rectangle, onMove, { canMove = () => true } =
     event.stopPropagation();
     const step = event.shiftKey ? .01 : .002;
     const next = offset(direction[0] * step, direction[1] * step);
-    setBoxPosition(box, next);
+    setBoxPosition(positionTarget, next);
     commit(next, 'keyboard');
   });
   return ({ x, y, w, h }) => {
     current = { x, y, w, h };
-    setBoxPosition(box, current);
+    setBoxPosition(positionTarget, current);
   };
 }
 
@@ -1315,7 +1322,7 @@ function guideRedoRegistration(ctx, draft, target, placed, addAtDefault, clearRe
   const name = redoTargetName(draft, target);
   return ctx.el('div', { class: 'stack alpha-redo-registration-guide' },
     ctx.el('p', { role: 'status', 'data-alpha-redo-status': 'true' },
-      name + (placed ? 'を登録済みです。ドラッグして範囲を変更できます。' : 'をドラッグで指定してください。')),
+      name + (placed ? 'を登録済みです。右下のつまみで枠を移動できます。' : 'をドラッグで指定してください。')),
     ctx.el('div', { class: 'toolbar' },
       !placed && action(ctx, '位置を入力して登録', addAtDefault),
       placed && target.kind !== 'answer' && action(ctx, '画像の範囲を解除', clearRect)));
@@ -2045,7 +2052,18 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
         const frame = frameDetails.get(highlight.id);
         if (!frame) return null;
         const { number, name, rectangle, kind } = frame;
-        return { number, name, remove: isSelected && !panning && !copy ? () => clearRange(rectangle, kind, name) : null };
+        if (!isSelected || panning || copy) return { number, name };
+        return {
+          number, name,
+          remove: () => clearRange(rectangle, kind, name),
+          attachMove(handle, positionTarget) {
+            attachBoxMove(stage, handle, rectangle, ({ x, y }, { input }) => {
+              Object.assign(rectangle, { x, y });
+              changes.repaint();
+              if (input === 'keyboard') ctx.root.querySelector?.('[data-alpha-move-range]')?.focus({ preventScroll: true });
+            }, { positionTarget });
+          },
+        };
       });
     if (copy) {
       const handle = ctx.el('button', {

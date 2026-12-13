@@ -1568,6 +1568,35 @@ test('scrollbar controls move just the original preview and follow its native sc
   assert.equal(context.state.templates[0].regions.length, 0);
 });
 
+test('moves a registered answer rectangle by its handle while keeping the same size and settings', async () => {
+  const answer = { id: 'a', kind: 'answer', label: '問1', page: 0, x: .2, y: .3, w: .12, h: .07,
+    points: 7, criterion: '知識', practiceModelRegion: { page: 0, x: .25, y: .35, w: .11, h: .09 } };
+  const teacherPage = { ...originalPage, id: 'model' };
+  const template = { id: 'test', name: '架空のテスト', subject: '', grade: '', criteria: ['知識'], regions: [answer],
+    pages: [originalPage], practiceModelPages: [teacherPage] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  renderTemplate(context, template.id);
+  await openQuestionRegistration(context);
+  await control(context, 'button', '問1 · 採点する解答欄').fire('click');
+  const frame = context.root.find((node) => node.attrs['data-alpha-original-range'] === 'a');
+  const handle = frame.find((node) => 'data-alpha-move-range' in node.attrs);
+  assert.ok(handle);
+  const stage = context.root.find((node) => node.attrs.class?.includes('alpha-import-original-preview'));
+  stage.getBoundingClientRect = () => ({ left: -40, top: -75, width: 500, height: 400 });
+  handle.setPointerCapture = () => {};
+  const pointer = { pointerId: 1, button: 0, stopPropagation() {} };
+  await handle.fire('pointerdown', { ...pointer, clientX: 120, clientY: 73 });
+  await handle.fire('pointermove', { ...pointer, clientX: 170, clientY: 113 });
+  assert.ok(Math.abs(Number.parseFloat(frame.style.left) - 30) < 1e-8);
+  assert.equal(frame.style.width, '12%');
+  await handle.fire('pointerup', { ...pointer, clientX: 170, clientY: 113 });
+  await control(context, 'button', '原本を保存').fire('click');
+  const [saved] = context.state.templates[0].regions;
+  assert.ok(Math.abs(saved.x - .3) < 1e-8);
+  assert.ok(Math.abs(saved.y - .4) < 1e-8);
+  assert.deepEqual({ ...saved, x: .2, y: .3 }, answer);
+});
+
 test('duplicates a free answer frame without copying an answer, model crop or link', async () => {
   const region = { id: 'source', kind: 'answer', label: '問1', page: 0, x: .2, y: .25, w: .12, h: .07,
     points: 8, answer: '原本の手本', criterion: '', practiceModelRegion: { page: 0, x: .6, y: .5, w: .1, h: .1 } };
