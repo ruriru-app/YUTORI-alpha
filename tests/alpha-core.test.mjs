@@ -131,7 +131,7 @@ test('original sharing round-trips one portable original and teacher model witho
   ];
   const redoProblems = [
     { id: 'major', page: 0, label: '表の大問1', ...bounds, criterion: '知識',
-      subquestions: [{ id: 'minor', label: '小問1', ...bounds, points: 5.5 }, { id: 'empty', label: '小問2', points: 2 }] },
+      subquestions: [{ id: 'minor', label: '小問1', ...bounds, points: 5.5 }, { id: 'empty', label: '小問2', usePreviousPrompt: true, points: 2 }] },
     { id: 'draft', page: 1, label: '裏の大問2' },
   ];
   const template = { id: 'test', name: '架空の漢字テスト', subject: '国語', grade: '3', criteria: ['知識'],

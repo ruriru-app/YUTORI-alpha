@@ -1,4 +1,4 @@
-import {directAnswerEntries, practiceModelSource, practicePromptSource, validPageRect} from "./alpha-import.mjs";
+import {directAnswerEntries, practiceModelSource, practicePromptSource, redoPromptSlot, validPageRect} from "./alpha-import.mjs";
 import {buildDistribution, drawScoreDistribution, scoreDistributionBox} from "./alpha-score-distribution.mjs";
 import {questionRegions, studentResult} from "./alpha-grading.mjs";
 import {drawAnswerAnnotation} from "./alpha-annotations.mjs";
@@ -150,7 +150,8 @@ function groupedCorrectRate(questions, rows) {
 }
 
 function redoSmallQuestions(item, pages, stats, rows) {
-  const registered = (item.problem.subquestions ?? []).map(slot => ({...slot, page: item.problem.page}));
+  const registered = item.problem.subquestions ?? [];
+  const regions = new Map(registered.map(slot => [slot, {...slot, page: item.problem.page}]));
   const groups = new Map(registered.map(slot => [slot.id, []]));
   for (const question of item.questions) {
     const key = question.redoSubquestionId || question.id;
@@ -163,7 +164,7 @@ function redoSmallQuestions(item, pages, stats, rows) {
       ? stats.correctRates[questions[0].id] : groupedCorrectRate(questions, rows);
     return {
       questions, rate, number: index + 1, label: slot?.label || "小問" + (index + 1),
-      region: validPageRect(pages, slot) ? slot : null,
+      region: slot ? regions.get(redoPromptSlot(pages, item.problem, index)) ?? null : null,
       hasSmallQuestion: Boolean(slot || questions.some(question => question.redoSubquestionId)),
     };
   });
@@ -193,34 +194,39 @@ function redoItemsForStudent(ranked, row, pages, printRates, includePartial) {
     const selected = smallQuestions.filter(({questions}) => questions.some(needsRedo));
     if (!selected.length) return [];
 
-    const selectedSlots = new Set(selected);
-    const contained = smallQuestions.filter(small => small.region && containsRedoRegion(problem, small.region));
-    const inside = new Set(contained);
+    const prompts = [...new Set(smallQuestions.map(small => small.region).filter(Boolean))];
+    const inside = new Set(prompts.filter(region => containsRedoRegion(problem, region)));
+    const contained = smallQuestions.filter(small => inside.has(small.region));
     const validAnswers = small => small.questions.filter(question => validPageRect(pages, question));
     const allAnswers = smallQuestions.flatMap(validAnswers);
     const belongsInMajor = answer => containsRedoRegion(problem, answer);
     const targetAnswers = new Map(selected.map(small => [small, validAnswers(small).filter(needsRedo)]));
     const targets = [...targetAnswers.values()].flat();
-    const otherPrompts = smallQuestions.flatMap(small =>
-      (inside.has(small) || !selectedSlots.has(small)) && small.region ? [small.region] : []);
-    const subquestions = selected.filter(small => small.region && !inside.has(small)).map(small => {
-      const questions = targetAnswers.get(small).filter(answer =>
-        containsRedoRegion(small.region, answer));
-      return {...small, questions, masks: [...otherPrompts, ...allAnswers.filter(answer => !questions.includes(answer))]};
+    const byPrompt = new Map();
+    for (const small of selected) {
+      if (!small.region || inside.has(small.region)) continue;
+      if (!byPrompt.has(small.region)) byPrompt.set(small.region, []);
+      byPrompt.get(small.region).push(small);
+    }
+    const otherPrompts = prompts.filter(region => !byPrompt.has(region));
+    const subquestions = [...byPrompt].map(([region, slots]) => {
+      const questions = slots.flatMap(slot => targetAnswers.get(slot)).filter(answer => containsRedoRegion(region, answer));
+      return {region, label: slots.map(slot => slot.label).join("・"), questions,
+        masks: [...otherPrompts, ...allAnswers.filter(answer => !questions.includes(answer))]};
     });
     const drawnInSmall = new Set(subquestions.flatMap(small => small.questions));
     const questions = targets.filter(answer => !drawnInSmall.has(answer));
     const mainAnswers = new Set([...questions.filter(belongsInMajor), ...contained.flatMap(small =>
       validAnswers(small).filter(belongsInMajor))]);
     const relocatedAnswers = new Set(targets.filter(answer => drawnInSmall.has(answer) || !belongsInMajor(answer)));
-    const childPrompts = smallQuestions.flatMap(small => !inside.has(small) && small.region ? [small.region] : []);
+    const childPrompts = prompts.filter(region => !inside.has(region));
     const coveredAnswers = allAnswers.filter(answer => !mainAnswers.has(answer) && !relocatedAnswers.has(answer));
     const questionLabels = [...new Set(selected.map(small =>
       "大問" + number + (small.hasSmallQuestion ? "小問" + small.number : "")))];
     return [{
       problem, number, sectionLabel, questionLabels, questions, masks: [...childPrompts, ...coveredAnswers],
       relocatedAnswers: [...relocatedAnswers],
-      preserve: [...contained.map(small => small.region), ...mainAnswers], subquestions,
+      preserve: [...inside, ...mainAnswers], subquestions,
       rateLines: printRates ? redoRateLines(selected, problem.w * pageSize(pages[problem.page]).mmWidth) : [],
       missing: selected.filter(small => !small.region && small.hasSmallQuestion).length,
     }];

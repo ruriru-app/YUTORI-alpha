@@ -1023,6 +1023,42 @@ test("redo prints only the wrong registered small question beneath its common pr
   }
 });
 
+test("redo uses one shared prompt and marks only the included answers of its three slots", async () => {
+  const {makeReturnPlan} = await moduleUnderTest();
+  const pages = [paper(210, 297)];
+  const subquestions = [
+    {id:"s1", label:"小問1", x:.12, y:.35, w:.55, h:.18},
+    {id:"s2", label:"小問2", usePreviousPrompt:true},
+    {id:"s3", label:"小問3", usePreviousPrompt:true},
+  ];
+  const problem = {id:"major", label:"大問1", page:0, x:.05, y:.1, w:.7, h:.12, subquestions};
+  const regions = subquestions.map((slot, i) => ({id:"a"+i, kind:"answer", page:0, points:i+1,
+    redoProblemId:problem.id, redoSubquestionId:slot.id, x:.15+i*.15, y:.4, w:.1, h:.05}));
+  const pupil = makeRow("pupil", {a0:"ok", a1:"ng", a2:{mark:"partial", points:1}}, {pages});
+  const session = {template:{pages, regions, redoProblems:[problem]}, cohorts:[{classId:"a", rows:[pupil]}]};
+  function redo(includePartial) {
+    return makeReturnPlan(session, {layout:"redo", redoIncludePartial:includePartial, redoCorrectRate:true})[1].redo;
+  }
+  for (const includePartial of [false, true]) {
+    const back = redo(includePartial);
+    const [placement] = back.placements;
+    assert.equal(back.missing, 0);
+    assert.equal(placement.subquestionCrops.length, 1);
+    const [crop] = placement.subquestionCrops;
+    assert.equal(crop.region.id, "s1");
+    assert.equal(crop.answerOutlines.length, includePartial ? 2 : 1);
+    assert.ok(Math.abs(crop.answerOutlines[0].x - (regions[1].x - crop.region.x) * 210) < 1e-7);
+    assert.ok(!crop.masks.some(mask => mask.id === "s1"));
+    assert.equal(placement.answerCrops.length, 0);
+    assert.deepEqual(placement.rateLines, [includePartial ? "小問2 0%　小問3 0%" : "小問2 0%"]);
+  }
+  problem.h = .5;
+  const [inside] = redo(true).placements;
+  assert.equal(inside.subquestionCrops.length, 0);
+  assert.equal(inside.answerOutlines.length, 2);
+  assert.equal(inside.preserve.filter(region => region.id === "s1").length, 1);
+});
+
 test("redo without a registered small prompt keeps only the incorrect answer as a fallback", async () => {
   const {makeReturnPlan} = await moduleUnderTest();
   const pages = [paper(420, 297)];

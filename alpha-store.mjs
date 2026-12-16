@@ -206,7 +206,9 @@ function shareOriginal(template, asset) {
       if (problem.subquestions != null) {
         requireShare(Array.isArray(problem.subquestions));
         result.subquestions = problem.subquestions.map((subquestion) => {
-          const slot = { ...problemRect(subquestion,problem.page),...shareFields(subquestion,{points:isPoints}) };
+          const slot = { ...problemRect(subquestion,problem.page),...shareFields(subquestion,{
+            points:isPoints, usePreviousPrompt:(value) => typeof value === 'boolean',
+          }) };
           requireShare(!ids.has(slot.id));
           ids.add(slot.id);
           return slot;

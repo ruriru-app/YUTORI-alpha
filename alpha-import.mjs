@@ -271,6 +271,15 @@ const redoAnswerLabel = (problem, subquestionLabel) => redoDisplayLabel(problem)
 
 function removeRedoSubquestion(template, problem, position) {
   const [removed] = problem.subquestions.splice(position, 1);
+  const next = problem.subquestions[position];
+  // Keep later answers attached to the same prompt if its original row is deleted.
+  if (next?.usePreviousPrompt && !removed.usePreviousPrompt) {
+    delete next.usePreviousPrompt;
+    if (redoSubquestionPlaced(template, problem, removed)) {
+      const { x, y, w, h } = removed;
+      Object.assign(next, { x, y, w, h });
+    }
+  }
   const answers = linkedRedoAnswers(template, problem);
   const deletedAnswers = new Set(answers.filter((answer) => answer.redoSubquestionId === removed.id));
   template.regions = template.regions.filter((region) => !deletedAnswers.has(region));
@@ -303,13 +312,22 @@ function redoSlotForRegion(template, region) {
   return subquestion ? { problem, subquestion } : null;
 }
 
+export function redoPromptSlot(pages, problem, index) {
+  const slots = redoSubquestions(problem);
+  while (index >= 0 && slots[index]?.usePreviousPrompt) index--;
+  const slot = slots[index];
+  return slot && validPageRect(pages, { ...slot, page: problem.page }) ? slot : null;
+}
+
 export function practicePromptSource(template, question) {
   if (question?.kind !== 'answer' || !Array.isArray(template?.pages)) return null;
   const linked = redoSlotForRegion(template, question);
   if (!linked) return null;
-  const { problem: { page }, subquestion: { x, y, w, h } } = linked;
-  const rect = { page, x, y, w, h };
-  return validPageRect(template.pages, rect) ? { page: template.pages[page], rect } : null;
+  const { problem, subquestion } = linked;
+  const slot = redoPromptSlot(template.pages, problem, redoSubquestions(problem).indexOf(subquestion));
+  if (!slot) return null;
+  const { x, y, w, h } = slot;
+  return { page: template.pages[problem.page], rect: { page: problem.page, x, y, w, h } };
 }
 
 export function directAnswerEntries(template) {
@@ -416,7 +434,7 @@ export function setRedoProblemCounts(template, counts, uid) {
   const slotsByPage = template.pages.map((_, page) => redoProblems(template).filter((problem) => problem.page === page));
   if (slotsByPage.some((slots, page) => slots.slice(counts[page]).some((problem) =>
     problem.criterion || validPageRect(template.pages, problem) || linkedRedoAnswers(template, problem).length ||
-    redoSubquestions(problem).some((slot) => slot.criterion || redoPoints(slot) !== 1 ||
+    redoSubquestions(problem).some((slot) => slot.usePreviousPrompt || slot.criterion || redoPoints(slot) !== 1 ||
       redoSubquestionPlaced(template, problem, slot))))) return false;
   template.redoProblems = slotsByPage.flatMap((slots, page) => Array.from({ length: counts[page] }, (_, index) =>
     slots[index] ?? { id: uid(), page, label: redoProblemLabel(page, index + 1) }));
@@ -429,7 +447,7 @@ export function setRedoSubquestionCounts(template, counts, uid) {
   if (problems.some((problem, index) => {
     const linked = new Set(linkedRedoAnswers(template, problem).map(({ redoSubquestionId }) => redoSubquestionId));
     return redoSubquestions(problem).slice(counts[index]).some((slot) =>
-      linked.has(slot.id) || slot.criterion || redoPoints(slot) !== 1 || redoSubquestionPlaced(template, problem, slot));
+      linked.has(slot.id) || slot.usePreviousPrompt || slot.criterion || redoPoints(slot) !== 1 || redoSubquestionPlaced(template, problem, slot));
   })) return false;
   problems.forEach((problem, index) => {
     const slots = redoSubquestions(problem);
@@ -1248,7 +1266,8 @@ function nextUnplacedRedoTarget(template, source) {
   const from = candidates.findIndex(({ problem, subquestion }) => problem === source.problem && subquestion === source.subquestion);
   if (from < 0) return null;
   return [...candidates.slice(from + 1), ...candidates.slice(0, from)]
-    .find((candidate) => !redoTargetPlaced(template, candidate));
+    .find((candidate) => !(candidate.kind === 'subquestion' && candidate.subquestion.usePreviousPrompt)
+      && !redoTargetPlaced(template, candidate));
 }
 
 function offsetDuplicate(rectangle) {
@@ -1265,12 +1284,14 @@ function redoRegistrationGrid(ctx, draft, active, { selectTarget, refreshCriteri
     const { kind, problem, subquestion } = target;
     const selected = active?.kind === kind && active.problem.id === problem.id && active.subquestion?.id === subquestion?.id;
     const registered = redoTargetPlaced(draft, target);
-    const status = registered ? '登録済み' : '未登録';
+    const shared = kind === 'subquestion' && subquestion.usePreviousPrompt;
+    const available = shared && redoPromptSlot(draft.pages, problem, redoSubquestions(problem).indexOf(subquestion));
+    const status = shared ? (available ? '同じ範囲' : '元未登録') : registered ? '登録済み' : '未登録';
     const button = ctx.el('button', {
       type: 'button', class: 'alpha-redo-grid-cell alpha-redo-target',
       'data-alpha-redo-target': kind, 'data-alpha-redo-problem': problem.id,
       ...(subquestion ? { 'data-alpha-redo-subquestion': subquestion.id } : {}),
-      'data-registered': String(registered), 'aria-pressed': String(selected),
+      'data-registered': String(Boolean(registered || available)), 'aria-pressed': String(selected),
       'aria-label': redoTargetName(draft, target) + '（' + status + '）',
     }, ctx.el('span', { class: 'alpha-redo-grid-label' }, redoTargetLabels[kind]),
       ctx.el('span', { class: 'alpha-redo-grid-state', 'aria-hidden': 'true' }, status));
@@ -1398,14 +1419,26 @@ function editRedoImageRect(ctx, rect, title, refreshBox) {
     ctx.el('div', { class: 'alpha-import-controls alpha-import-coordinates' }, ...fields));
 }
 
-function guideRedoRegistration(ctx, draft, target, placed, addAtDefault, clearRect) {
+function guideRedoRegistration(ctx, draft, target, placed, addAtDefault, clearRect, repaint) {
   if (!target) return null;
   const name = redoTargetName(draft, target);
+  const { problem, subquestion } = target;
+  const index = target.kind === 'subquestion' ? redoSubquestions(problem).indexOf(subquestion) : -1;
+  const previous = index > 0 && redoPromptSlot(draft.pages, problem, index - 1);
+  const shared = target.kind === 'subquestion' && subquestion.usePreviousPrompt;
+  let message = name + (placed ? 'を登録済みです。右下のつまみで枠を移動できます。' : 'をドラッグで指定してください。');
+  if (shared) message = previous ? name + 'には' + previous.label + 'の問題範囲を使います。'
+    : name + 'の参照元の問題範囲は未登録です。';
   return ctx.el('div', { class: 'stack alpha-redo-registration-guide' },
     ctx.el('p', { role: 'status', 'data-alpha-redo-status': 'true' },
-      name + (placed ? 'を登録済みです。右下のつまみで枠を移動できます。' : 'をドラッグで指定してください。')),
+      message),
     ctx.el('div', { class: 'toolbar' },
-      !placed && action(ctx, '位置を入力して登録', addAtDefault),
+      (shared || (!placed && previous)) && action(ctx, shared ? '引き継ぎを解除' : '前の問題と同じ', () => {
+        if (shared) delete subquestion.usePreviousPrompt;
+        else subquestion.usePreviousPrompt = true;
+        repaint();
+      }),
+      !placed && !shared && action(ctx, '位置を入力して登録', addAtDefault),
       placed && target.kind !== 'answer' && action(ctx, '画像の範囲を解除', clearRect)));
 }
 
@@ -1836,7 +1869,8 @@ export function renderTemplate(ctx, id) {
       applySubcounts: applyRedoSubcounts,
       deleteSubquestion,
       selectTarget(target) {
-        if (rangeCopy && (!target || !rangeCopy.kind || target.kind !== rangeCopy.kind || redoTargetPlaced(draft, target))) rangeCopy = null;
+        if (rangeCopy && (!target || !rangeCopy.kind || target.kind !== rangeCopy.kind || redoTargetPlaced(draft, target)
+          || (target.kind === 'subquestion' && target.subquestion.usePreviousPrompt))) rangeCopy = null;
         activeTarget = target;
         basicTarget = null;
         selectedId = '';
@@ -2129,12 +2163,14 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
         frameDetails.set(id, { number: '大問' + number, name, rectangle: problem, kind: 'problem' });
         if (target.kind === 'problem') selected = id;
       }
-      if (subquestion && redoSubquestionPlaced(draft, problem, subquestion)) {
+      const position = redoSubquestions(problem).indexOf(subquestion);
+      const prompt = redoPromptSlot(draft.pages, problem, position);
+      if (prompt) {
         const id = 'redo-subquestion-' + subquestion.id;
         const name = redoTargetName(draft, { kind: 'subquestion', problem, subquestion });
-        highlights.push({ ...subquestion, id, label: name, kind: 'redo-subquestion' });
-        frameDetails.set(id, { number: '問 ' + number + '-' + (redoSubquestions(problem).indexOf(subquestion) + 1),
-          name, rectangle: subquestion, kind: 'subquestion' });
+        highlights.push({ ...prompt, id, label: name, kind: 'redo-subquestion' });
+        frameDetails.set(id, { number: '問 ' + number + '-' + (position + 1),
+          name, rectangle: subquestion, kind: 'subquestion', shared: prompt !== subquestion });
         if (target.kind === 'subquestion') selected = id;
       }
     }
@@ -2143,7 +2179,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
         const frame = frameDetails.get(highlight.id);
         if (!frame) return null;
         const { number, name, rectangle, kind } = frame;
-        if (!isSelected || panning || copy) return { number, name };
+        if (!isSelected || panning || copy || frame.shared) return { number, name };
         return {
           number, name,
           remove: () => clearRange(rectangle, kind, name),
@@ -2191,6 +2227,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
     }
     if (targetRect) {
       Object.assign(targetRect, rectangle);
+      if (target.kind === 'subquestion') delete targetRect.usePreviousPrompt;
       if (target?.kind === 'answer') targetRect.page = pageIndex;
       changes.repaint();
       return;
@@ -2243,7 +2280,7 @@ function templatePagePanel(ctx, draft, pageIndex, selectedId, section, basicTarg
   const addAtDefault = () => addRegion({ x: .1, y: .1, w: .25, h: .08 });
   const placed = target && redoTargetPlaced(draft, target, targetRect);
   const guide = !copy && guideRedoRegistration(ctx, draft, target, placed, addAtDefault,
-    () => clearRange(targetRect, target.kind, redoTargetName(draft, target)));
+    () => clearRange(targetRect, target.kind, redoTargetName(draft, target)), changes.repaint);
   const basicStatus = section === 'basic' && (basicTarget || region)
     && ctx.el('p', { role: 'status', 'data-alpha-basic-status': 'true' });
   const basicGuide = basicStatus && ctx.el('div', { class: 'stack alpha-redo-registration-guide' }, basicStatus,

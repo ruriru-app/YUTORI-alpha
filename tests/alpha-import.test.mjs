@@ -988,6 +988,46 @@ test('clears only written model answers on the current copy and applies the chan
   assert.deepEqual(savedCopy.practiceModelPages, [modelPage]);
 });
 
+test('three answer rows can share one prompt, redraw independently, and reopen after saving', async () => {
+  const bounds = { x: .1, y: .4, w: .6, h: .3 };
+  const problem = { id: 'major', label: '表の大問1', page: 0, subquestions: [
+    { id: 's1', label: '小問1', ...bounds }, { id: 's2', label: '小問2' }, { id: 's3', label: '小問3' },
+  ] };
+  const regions = problem.subquestions.map((slot, i) => ({ id: 'a' + i, kind: 'answer', page: 0,
+    redoProblemId: problem.id, redoSubquestionId: slot.id, points: i + 1, x: .2 + .1*i, y: .45, w: .08, h: .05 }));
+  const template = { id: 'test', name: '共有問題', subject: '', grade: '', pages: [originalPage], regions, criteria: [], redoProblems: [problem] };
+  const context = viewContext({ templates: [template], classes: [], sessions: [] });
+  const target = id => context.root.find(node => node.attrs['data-alpha-redo-target'] === 'subquestion'
+    && node.attrs['data-alpha-redo-subquestion'] === id);
+  const button = label => control(context, 'button', label);
+  renderTemplate(context, 'test');
+  await openQuestionRegistration(context);
+  await target('s1').fire('click');
+  assert.equal(button('前の問題と同じ'), null);
+  for (const id of ['s2', 's3']) {
+    await target(id).fire('click');
+    await button('前の問題と同じ').fire('click');
+    assert.match(target(id).attrs['aria-label'], /同じ範囲/);
+    const frame = context.root.find(node => node.attrs['data-alpha-original-range'] === 'redo-subquestion-' + id);
+    assert.ok(frame);
+    assert.equal(frame.find(node => 'data-alpha-move-range' in node.attrs), null);
+  }
+  await button('原本を保存').fire('click');
+  const saved = context.state.templates[0];
+  assert.deepEqual(saved.regions, regions);
+  assert.deepEqual(flow.practicePromptSource(saved, regions[2]).rect, { page: 0, ...bounds });
+  renderTemplate(context, 'test');
+  await openQuestionRegistration(context);
+  await target('s2').fire('click');
+  await button('引き継ぎを解除').fire('click');
+  assert.match(target('s3').attrs['aria-label'], /元未登録/);
+  await drawOnOriginal(context);
+  await button('原本を保存').fire('click');
+  const edited = context.state.templates[0];
+  assert.deepEqual(flow.practicePromptSource(edited, regions[0]).rect, { page: 0, ...bounds });
+  assert.deepEqual(flow.practicePromptSource(edited, regions[2]).rect, { page: 0, x: .2, y: .25, w: .25, h: .25 });
+});
+
 test('uses only the linked small-question crop from the original as a practice prompt', () => {
   const crop = { x: .2, y: .3, w: .15, h: .1 };
   const front = { id: 'original-front' };
